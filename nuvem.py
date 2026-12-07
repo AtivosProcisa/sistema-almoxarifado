@@ -12,21 +12,25 @@ except ImportError:
     create_client = None
 
 # ==========================================
-# CONEXÃO COM O SUPABASE (DETECÇÃO AUTOMÁTICA DE SECRETS)
+# CONEXÃO COM O SUPABASE (COM DIAGNÓSTICO)
 # ==========================================
-@st.cache_resource
 def _conectar_supabase():
     if not create_client:
+        st.error("❌ A biblioteca `supabase` não está instalada no ambiente (verifique o `requirements.txt`).")
         return None
 
     url, key = None, None
+    chaves_encontradas = []
+
     try:
-        # 1. Formato direto (maiúsculas ou minúsculas)
-        for k_url in ("SUPABASE_URL", "supabase_url", "URL_SUPABASE", "url"):
+        chaves_encontradas = list(st.secrets.keys())
+
+        # 1. Formato direto
+        for k_url in ("SUPABASE_URL", "supabase_url", "URL_SUPABASE", "URL", "url"):
             if k_url in st.secrets:
                 url = st.secrets[k_url]
                 break
-        for k_key in ("SUPABASE_KEY", "supabase_key", "KEY_SUPABASE", "SUPABASE_ANON_KEY", "key"):
+        for k_key in ("SUPABASE_KEY", "supabase_key", "KEY_SUPABASE", "SUPABASE_ANON_KEY", "KEY", "key"):
             if k_key in st.secrets:
                 key = st.secrets[k_key]
                 break
@@ -40,20 +44,22 @@ def _conectar_supabase():
                         bloco = bloco["supabase"]
                     url = url or bloco.get("url") or bloco.get("URL") or bloco.get("SUPABASE_URL") or bloco.get("supabase_url")
                     key = key or bloco.get("key") or bloco.get("KEY") or bloco.get("SUPABASE_KEY") or bloco.get("supabase_key") or bloco.get("anon_key")
-    except Exception:
-        pass
+    except Exception as e:
+        st.error(f"❌ Erro ao ler `st.secrets`: {e}")
 
     # 3. Fallback para variáveis de ambiente
     url = url or os.environ.get("SUPABASE_URL")
     key = key or os.environ.get("SUPABASE_KEY")
 
-    if url and key:
-        try:
-            return create_client(str(url).strip(), str(key).strip())
-        except Exception as e:
-            st.error(f"Erro ao inicializar cliente Supabase: {e}")
-            return None
-    return None
+    if not url or not key:
+        st.error(f"❌ Credenciais não localizadas. Chaves encontradas em Secrets: `{chaves_encontradas}`")
+        return None
+
+    try:
+        return create_client(str(url).strip(), str(key).strip())
+    except Exception as e:
+        st.error(f"❌ Erro ao conectar no Supabase: {e}")
+        return None
 
 supabase = _conectar_supabase()
 
