@@ -1,3 +1,4 @@
+import os
 import re
 import unicodedata
 import json
@@ -11,17 +12,47 @@ except ImportError:
     create_client = None
 
 # ==========================================
-# CONEXÃO COM O SUPABASE
+# CONEXÃO COM O SUPABASE (DETECÇÃO AUTOMÁTICA DE SECRETS)
 # ==========================================
 @st.cache_resource
 def _conectar_supabase():
-    try:
-        url = st.secrets["SUPABASE_URL"]
-        key = st.secrets["SUPABASE_KEY"]
-        if create_client and url and key:
-            return create_client(url, key)
-    except Exception:
+    if not create_client:
         return None
+
+    url, key = None, None
+    try:
+        # 1. Formato direto (maiúsculas ou minúsculas)
+        for k_url in ("SUPABASE_URL", "supabase_url", "URL_SUPABASE", "url"):
+            if k_url in st.secrets:
+                url = st.secrets[k_url]
+                break
+        for k_key in ("SUPABASE_KEY", "supabase_key", "KEY_SUPABASE", "SUPABASE_ANON_KEY", "key"):
+            if k_key in st.secrets:
+                key = st.secrets[k_key]
+                break
+
+        # 2. Formato agrupado em seção [supabase] ou [connections.supabase]
+        if not (url and key):
+            for secao in ("supabase", "SUPABASE", "connections"):
+                if secao in st.secrets:
+                    bloco = st.secrets[secao]
+                    if secao == "connections" and "supabase" in bloco:
+                        bloco = bloco["supabase"]
+                    url = url or bloco.get("url") or bloco.get("URL") or bloco.get("SUPABASE_URL") or bloco.get("supabase_url")
+                    key = key or bloco.get("key") or bloco.get("KEY") or bloco.get("SUPABASE_KEY") or bloco.get("supabase_key") or bloco.get("anon_key")
+    except Exception:
+        pass
+
+    # 3. Fallback para variáveis de ambiente
+    url = url or os.environ.get("SUPABASE_URL")
+    key = key or os.environ.get("SUPABASE_KEY")
+
+    if url and key:
+        try:
+            return create_client(str(url).strip(), str(key).strip())
+        except Exception as e:
+            st.error(f"Erro ao inicializar cliente Supabase: {e}")
+            return None
     return None
 
 supabase = _conectar_supabase()
@@ -348,7 +379,7 @@ def calcular_uso_supabase(lista_dfs, limite_mb=500.0):
             total_linhas += len(df)
             total_bytes += int(df.memory_usage(deep=True).sum())
     dados_kb = total_bytes / 1024.0
-    usado_mb = (dados_kb / 1024.0) * 1.35  # margem estimada de índices/overhead PostgreSQL
+    usado_mb = (dados_kb / 1024.0) * 1.35
     livre_mb = max(0.0, limite_mb - usado_mb)
     pct_usado = min(100.0, (usado_mb / limite_mb) * 100.0)
     pct_livre = max(0.0, 100.0 - pct_usado)
