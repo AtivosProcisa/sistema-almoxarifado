@@ -285,9 +285,8 @@ def render_modulo_solicitacao(df_ativos, df_empregados):
             st.info(f"⚡ **Auto-Preenchimento Ativo:** Destino configurado automaticamente para **{tipo_mov.split('->')[1].strip()}**.")
 
     st.markdown("###### 3️⃣ Busque (Estilo Filtro Excel) e marque na tabela o(s) Equipamento(s) para movimentar:")
-    # Bloqueio de Movimentação: impede empréstimo/transferência de itens Segregados para Descarte, Roubados/Furtados ou Baixados
     df_ativos_mov = df_ativos[
-        ~df_ativos['status_sistema'].astype(str).str.upper().str.strip().isin(['SEGREGADO PARA DESCARTE', 'ROUBADO/FURTADO', 'BAIXADO'])
+        ~df_ativos['status_sistema'].astype(str).str.upper().str.strip().isin(['SEGREGADO PARA DESCARTE', 'ROUBADO/FURTADO', 'BAIXADO', 'INATIVADO'])
     ].copy() if not df_ativos.empty else pd.DataFrame()
     df_sel_ativos = render_seletor_excel_equipamentos(df_ativos_mov, "solic_mov_eqp", multiplo=True, altura=230)
 
@@ -412,7 +411,7 @@ def render_modulo_solicitacao(df_ativos, df_empregados):
     exibir_marca_desenvolvedor()
 
 # ==========================================
-# MÓDULO 3: CENTRAL DE VALIDAÇÕES (SUPORTE A LOTE E INDIVIDUAL)
+# MÓDULO 3: CENTRAL DE VALIDAÇÕES (COM OPÇÃO DE GERAR TERMO SIM / NÃO)
 # ==========================================
 def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -513,6 +512,15 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
                 eponto_ok = st.checkbox("Movimentação validada no e-Ponto?")
                 fisico_ok = st.checkbox("Estado físico, Série e Acessórios conferem?")
 
+                gerar_termo_mov = "Sim"
+                if tipo_m.startswith("MOV-01"):
+                    gerar_termo_mov = st.radio(
+                        "📄 Gerar Termo de Responsabilidade (Enviar para Fila de Impressão)?",
+                        ["Sim", "Não"],
+                        horizontal=True,
+                        index=0
+                    )
+
                 if st.form_submit_button(f"✅ Validar e Concluir Transferência ({len(df_lote_atual)} item/itens)", type="primary"):
                     if d365_ok and eponto_ok and fisico_ok:
                         try:
@@ -544,7 +552,7 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
                                     'autorizador': st.session_state.nome_real
                                 }).eq('id_mov', id_m_i).execute()
 
-                                if tipo_m.startswith("MOV-01"):
+                                if tipo_m.startswith("MOV-01") and gerar_termo_mov == "Sim":
                                     termos_inserir.append({
                                         'id_termo': f"TRM-{stamp_trm}-{idx_v:02d}",
                                         'patrimonio': pat_i,
@@ -566,12 +574,14 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
                             if termos_inserir:
                                 supabase.table('termos').insert(termos_inserir).execute()
                                 st.session_state.msg_sucesso = f"✅ {len(termos_inserir)} equipamento(s) validado(s)! O Lote de Termos (`TRM-{stamp_trm}`) foi enviado para a Fila de Impressão (Módulo 4)."
+                            elif tipo_m.startswith("MOV-01") and gerar_termo_mov == "Não":
+                                st.session_state.msg_sucesso = f"✅ {len(df_lote_atual)} equipamento(s) validado(s) sem geração de termo (opção 'Não' selecionada)."
                             elif tipo_m.startswith("MOV-02"):
                                 st.session_state.msg_sucesso = f"✅ Devolução de {len(df_lote_atual)} equipamento(s) validada e termos baixados automaticamente!"
                             else:
                                 st.session_state.msg_sucesso = f"✅ Transferência de {len(df_lote_atual)} equipamento(s) concluída!"
 
-                            registrar_log_auditoria("VALIDAÇÃO LOTE", f"{len(df_lote_atual)} itens", f"Validado para Cautela: {nova_cautela.strip()}")
+                            registrar_log_auditoria("VALIDAÇÃO LOTE", f"{len(df_lote_atual)} itens", f"Validado para Cautela: {nova_cautela.strip()} | Termo: {gerar_termo_mov}")
                             st.cache_data.clear()
                             st.rerun()
                         except Exception as e:
@@ -614,7 +624,7 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
     exibir_marca_desenvolvedor()
 
 # ==========================================
-# MÓDULO 4: GESTÃO DE TERMOS E DIVERGÊNCIAS (COM AUTO-PREENCHIMENTO E PDF CORRIGIDO)
+# MÓDULO 4: GESTÃO DE TERMOS E DIVERGÊNCIAS (COM OPÇÃO DE GERAR PDF SIM / NÃO)
 # ==========================================
 def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -776,7 +786,9 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
                     matricula_termo = st.text_input("Matrícula *", value=suf_trm, key=f"trm_mat_{suf_trm}")
                     unidade_termo = st.text_input("Unidade / Área / Coordenação", value=emp_dict.get('unidade', ''), key=f"trm_uni_{suf_trm}")
                     projeto_termo = st.text_input("Projeto", value=emp_dict.get('projeto', ''), key=f"trm_prj_{suf_trm}")
-                submit_termo = st.form_submit_button("🖨️ Gerar PDF Único do Termo", type="primary")
+
+                gerar_pdf_av = st.radio("📄 Gerar arquivo PDF do Termo agora?", ["Sim", "Não"], horizontal=True, index=0)
+                submit_termo = st.form_submit_button("💾 Confirmar Registro / Termo", type="primary")
                 
             if submit_termo and (not ativos_info_t.empty):
                 resp_nome, mat_salvar, cpf_f, rg_f, proj_f, unid_f = _resolver_dados_termo_colaborador(
@@ -790,15 +802,6 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
                     pats_t = ativos_info_t['patrimonio'].astype(str).tolist()
                     stamp_av = datetime.now().strftime('%Y%m%d%H%M%S')
 
-                    df_pdf_av = _montar_df_pdf_equipamentos(ativos_info_t, unid_f, f"TRM-{stamp_av}")
-                    caminho_pdf = gerar_termo_pdf(
-                        pats_t[0], resp_nome, mat_salvar, 
-                        cpf_f, rg_f, proj_f, unid_f, 
-                        df_pdf_av
-                    )
-                    with open(caminho_pdf, "rb") as pdf_file: 
-                        PDFbyte = pdf_file.read()
-                    
                     novos_termos_av = []
                     for idx_a, p_a in enumerate(pats_t, start=1):
                         novos_termos_av.append({
@@ -812,14 +815,27 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
                             'status_termo': 'Ativo'
                         })
                     supabase.table('termos').insert(novos_termos_av).execute()
+
+                    if gerar_pdf_av == "Sim":
+                        df_pdf_av = _montar_df_pdf_equipamentos(ativos_info_t, unid_f, f"TRM-{stamp_av}")
+                        caminho_pdf = gerar_termo_pdf(
+                            pats_t[0], resp_nome, mat_salvar, 
+                            cpf_f, rg_f, proj_f, unid_f, 
+                            df_pdf_av
+                        )
+                        with open(caminho_pdf, "rb") as pdf_file: 
+                            PDFbyte = pdf_file.read()
+                        st.session_state.pdf_termo_pronto = {
+                            'bytes': PDFbyte,
+                            'nome_arquivo': f"Termo_PROCISA_{resp_nome.replace(' ', '_')}.pdf",
+                            'msg': f"✅ Termo com {len(pats_t)} equipamento(s) emitido em nome de **{resp_nome}**!"
+                        }
+                    else:
+                        st.success(f"✅ Vínculo de {len(pats_t)} equipamento(s) registrado para **{resp_nome}** sem geração de PDF.")
+
                     st.session_state["sel_excel_pats_termo_avulso_eqp"] = set()
                     st.cache_data.clear()
-                    registrar_log_auditoria("EMISSÃO DE TERMO (AVULSO)", f"{len(pats_t)} ativos", f"Termo emitido para {resp_nome} (Mat: {mat_salvar}).")
-                    st.session_state.pdf_termo_pronto = {
-                        'bytes': PDFbyte,
-                        'nome_arquivo': f"Termo_PROCISA_{resp_nome.replace(' ', '_')}.pdf",
-                        'msg': f"✅ Termo com {len(pats_t)} equipamento(s) emitido em nome de **{resp_nome}**!"
-                    }
+                    registrar_log_auditoria("EMISSÃO DE TERMO (AVULSO)", f"{len(pats_t)} ativos", f"Termo registrado para {resp_nome} (Mat: {mat_salvar}) | PDF: {gerar_pdf_av}.")
                     st.rerun()
                 else:
                     st.error("Informe o Nome do Responsável ou uma Matrícula válida.")
