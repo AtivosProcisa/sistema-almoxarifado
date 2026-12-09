@@ -27,7 +27,6 @@ carregar_dados = nuvem.carregar_dados
 carregar_dados_ferramental = nuvem.carregar_dados_ferramental
 registrar_log_auditoria = nuvem.registrar_log_auditoria
 exibir_marca_desenvolvedor = nuvem.exibir_marca_desenvolvedor
-calcular_dias_sem_mov = getattr(nuvem, 'calcular_dias_sem_mov', lambda x: "0")
 normalizar_perfil = getattr(nuvem, 'normalizar_perfil', lambda p: p)
 
 if not supabase:
@@ -42,85 +41,6 @@ if fn_carregar_gov:
     df_roubo, df_sem_giro, df_descarte = fn_carregar_gov()
 else:
     df_roubo, df_sem_giro, df_descarte = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-
-# ==========================================
-# VISÃO GERAL EXECUTIVA DE EQUIPAMENTOS
-# ==========================================
-def render_dashboard_executivo_eqp_fallback(df_ativos, df_mov, df_termos, df_diverg):
-    st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
-    perfil_atual = normalizar_perfil(st.session_state.get('perfil', ''))
-    st.subheader(f"📊 Dashboard — Visão Geral de Equipamentos ({perfil_atual})")
-
-    if df_ativos.empty:
-        st.info("Nenhum equipamento cadastrado na base.")
-        exibir_marca_desenvolvedor()
-        return
-
-    df_v = df_ativos.copy()
-    df_v['_situacao'] = df_v.apply(dashboard_graficos.classificar_situacao_eqp, axis=1)
-    df_v['_local_lab'] = df_v.apply(dashboard_graficos.extrair_local_laboratorio, axis=1)
-
-    total_eqp = len(df_v)
-    df_disp = df_v[df_v['_situacao'] == 'DISPONIVEL']
-    df_uso = df_v[df_v['_situacao'] == 'EM_USO']
-    df_indisp = df_v[df_v['_situacao'] == 'INDISPONIVEL']
-
-    qtd_disp = len(df_disp)
-    qtd_uso = len(df_uso)
-    qtd_indisp = len(df_indisp)
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("📦 Total do Parque", total_eqp, f"{qtd_disp} disp. | {qtd_uso} campo")
-    k2.metric("🟢 Disponíveis (Almox)", qtd_disp, f"{(qtd_disp/max(1,total_eqp))*100:.1f}%")
-    k3.metric("🔵 Em Uso / Em Campo", qtd_uso, f"{(qtd_uso/max(1,total_eqp))*100:.1f}%")
-    k4.metric("🔴 Indisponíveis (Lab/Outros)", qtd_indisp, f"{(qtd_indisp/max(1,total_eqp))*100:.1f}%")
-
-    st.divider()
-    c1, c2, c3 = st.columns(3)
-
-    with c1:
-        st.markdown("##### 🟢 Disponíveis no Almoxarifado")
-        if not df_disp.empty:
-            tb_disp = (
-                df_disp.assign(
-                    Equipamento=df_disp['equipamento'].replace('', 'NÃO ESPECIFICADO'),
-                    Marca=df_disp['marca'].replace('', '-')
-                )
-                .groupby(['Equipamento', 'Marca'], as_index=False)
-                .agg(Quantidade=('patrimonio', 'count'))
-                .sort_values(by='Quantidade', ascending=False)
-            )
-            st.dataframe(tb_disp, use_container_width=True, hide_index=True, height=260)
-        else:
-            st.info("Sem itens disponíveis.")
-
-    with c2:
-        st.markdown("##### 🔵 Em Campo (Por Projeto)")
-        if not df_uso.empty:
-            tb_uso = (
-                df_uso.assign(Projeto=df_uso['projeto'].replace('', 'NÃO INFORMADO'))
-                .groupby(['Projeto'], as_index=False)
-                .agg(Quantidade=('patrimonio', 'count'))
-                .sort_values(by='Quantidade', ascending=False)
-            )
-            st.dataframe(tb_uso, use_container_width=True, hide_index=True, height=260)
-        else:
-            st.info("Sem itens em campo.")
-
-    with c3:
-        st.markdown("##### 🔴 Indisponíveis (Laboratórios)")
-        if not df_indisp.empty:
-            tb_lab = (
-                df_indisp.groupby(['_local_lab'], as_index=False)
-                .agg(Quantidade=('patrimonio', 'count'))
-                .rename(columns={'_local_lab': 'Localidade / Situação'})
-                .sort_values(by='Quantidade', ascending=False)
-            )
-            st.dataframe(tb_lab, use_container_width=True, hide_index=True, height=260)
-        else:
-            st.info("Sem itens em laboratório.")
-
-    exibir_marca_desenvolvedor()
 
 # ==========================================
 # CONTROLE DE SESSÃO E LOGIN
@@ -214,73 +134,67 @@ if segmento.startswith("📦"):
     st.sidebar.subheader("Módulos: Equipamentos")
     if perfil_user == "Supervisor":
         opcoes_menu = [
-            "0.1. 📈 Dashboard Gráficos",
-            "0. 📊 Dashboard (Visão Geral)",
-            "1. 📋 Painel (Controle de Equipamentos)",
-            "2. 📝 Solicitação de Movimentação",
-            "3. ✅ Central de Validações / Aprovações",
-            "4. 📄 Gestão de Termos e Divergências",
-            "5. 🔬 Diagnóstico (Laboratório)",
-            "8. 📷 Modo Operador (QR Code / Endereço)",
-            "9. 🚨 Roubo, Sem Giro e Descarte",
-            "6. 👥 Gestão de Usuários (Admin)",
-            "7. 🛡️ Auditoria Geral (Total)"
+            "📈 Dashboard Gráficos",
+            "📋 Painel (Controle de Equipamentos)",
+            "📝 Solicitação de Movimentação",
+            "✅ Central de Validações / Aprovações",
+            "📄 Gestão de Termos e Divergências",
+            "🔬 Diagnóstico (Laboratório)",
+            "📷 Modo Operador (QR Code / Endereço)",
+            "🚨 Roubo, Sem Giro e Descarte",
+            "👥 Gestão de Usuários (Admin)",
+            "🛡️ Auditoria Geral (Total)"
         ]
     elif perfil_user == "Armazenista":
         opcoes_menu = [
-            "0.1. 📈 Dashboard Gráficos",
-            "0. 📊 Dashboard (Operacional)",
-            "1. 📋 Painel (Controle de Equipamentos)",
-            "2. 📝 Solicitação de Movimentação",
-            "3. ✅ Central de Validações (Execução)",
-            "4. 📄 Gestão de Termos e Divergências",
-            "5. 🔬 Diagnóstico (Laboratório)",
-            "8. 📷 Modo Operador (QR Code / Endereço)",
-            "9. 🚨 Roubo, Sem Giro e Descarte",
-            "7. 🛡️ Auditoria (Consulta)"
+            "📈 Dashboard Gráficos",
+            "📋 Painel (Controle de Equipamentos)",
+            "📝 Solicitação de Movimentação",
+            "✅ Central de Validações (Execução)",
+            "📄 Gestão de Termos e Divergências",
+            "🔬 Diagnóstico (Laboratório)",
+            "📷 Modo Operador (QR Code / Endereço)",
+            "🚨 Roubo, Sem Giro e Descarte",
+            "🛡️ Auditoria (Consulta)"
         ]
     else:  # Operação Procisa
         opcoes_menu = [
-            "0.1. 📈 Dashboard Gráficos",
-            "0. 📊 Dashboard (Consulta)",
-            "1. 📋 Painel (Consulta de Equipamentos)",
-            "2. 📝 Solicitar Movimentação",
-            "9. 🚨 Comunicar Roubo / Furto",
-            "7. 🛡️ Minhas Movimentações"
+            "📈 Dashboard Gráficos",
+            "📋 Painel (Consulta de Equipamentos)",
+            "📝 Solicitar Movimentação",
+            "🚨 Comunicar Roubo / Furto",
+            "🛡️ Minhas Movimentações"
         ]
 else:
     st.sidebar.subheader("Módulos: Ferramental Usado")
     if perfil_user == "Supervisor":
         opcoes_menu = [
-            "F0.1. 📈 Dashboard Gráficos",
-            "F0. 📊 Dashboard (Visão Geral)",
-            "F1. 📋 Painel (Controle Operacional)",
-            "F6. 📷 Modo Operador (QR Code / Endereço)",
-            "F2. 🔍 Inspeção, Triagem e Movimentação",
-            "F3. 👷 Controle de Cautela (Entrega/Devolução)",
-            "F4. 🔧 Manutenção, Obsolescência e Baixa",
-            "F5. ⚖️ Divergência D365 x Saldo Operacional",
-            "6. 👥 Gestão de Usuários (Admin)",
-            "7. 🛡️ Auditoria Geral (Total)"
+            "📈 Dashboard Gráficos",
+            "📋 Painel (Controle Operacional)",
+            "📷 Modo Operador (QR Code / Endereço)",
+            "🔍 Inspeção, Triagem e Movimentação",
+            "👷 Controle de Cautela (Entrega/Devolução)",
+            "🔧 Manutenção, Obsolescência e Baixa",
+            "⚖️ Divergência D365 x Saldo Operacional",
+            "👥 Gestão de Usuários (Admin)",
+            "🛡️ Auditoria Geral (Total)"
         ]
     elif perfil_user == "Armazenista":
         opcoes_menu = [
-            "F0.1. 📈 Dashboard Gráficos",
-            "F0. 📊 Dashboard (Operacional)",
-            "F1. 📋 Painel (Controle Operacional)",
-            "F6. 📷 Modo Operador (QR Code / Endereço)",
-            "F2. 🔍 Inspeção, Triagem e Movimentação",
-            "F3. 👷 Controle de Cautela (Entrega/Devolução)",
-            "F4. 🔧 Manutenção e Segregação",
-            "F5. ⚖️ Divergência D365 x Saldo Operacional",
-            "7. 🛡️ Auditoria (Consulta)"
+            "📈 Dashboard Gráficos",
+            "📋 Painel (Controle Operacional)",
+            "📷 Modo Operador (QR Code / Endereço)",
+            "🔍 Inspeção, Triagem e Movimentação",
+            "👷 Controle de Cautela (Entrega/Devolução)",
+            "🔧 Manutenção e Segregação",
+            "⚖️ Divergência D365 x Saldo Operacional",
+            "🛡️ Auditoria (Consulta)"
         ]
     else:  # Operação Procisa
         opcoes_menu = [
-            "F0.1. 📈 Dashboard Gráficos",
-            "F0. 📊 Dashboard (Consulta)",
-            "F1. 📋 Painel (Consulta Ferramental)",
-            "7. 🛡️ Minhas Movimentações"
+            "📈 Dashboard Gráficos",
+            "📋 Painel (Consulta Ferramental)",
+            "🛡️ Minhas Movimentações"
         ]
 
 if 'modulo_ativo' not in st.session_state or st.session_state.modulo_ativo not in opcoes_menu:
@@ -304,42 +218,43 @@ st.sidebar.markdown(
 selecao = st.session_state.modulo_ativo
 
 if selecao:
-    if selecao.startswith("0.1"):
-        dashboard_graficos.render_dashboard_graficos(df_ativos, df_mov, df_termos, df_diverg, df_roubo, df_descarte, modo="equipamentos")
-    elif selecao.startswith("0"):
-        render_dashboard_executivo_eqp_fallback(df_ativos, df_mov, df_termos, df_diverg)
-    elif selecao.startswith("1"):
-        gestor.render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregados)
-    elif selecao.startswith("2"):
-        operacao.render_modulo_solicitacao(df_ativos, df_empregados)
-    elif selecao.startswith("3"):
-        operacao.render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados)
-    elif selecao.startswith("4"):
-        operacao.render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empregados)
-    elif selecao.startswith("5"):
-        operacao.render_modulo_laboratorio(df_ativos)
-    elif selecao.startswith("8"):
-        operacao.render_operador_qrcode_eqp(df_ativos, df_empregados)
-    elif selecao.startswith("9"):
-        governanca_eqp.render_modulo_governanca_eqp(df_ativos, df_roubo, df_sem_giro, df_descarte)
-    elif selecao.startswith("F0.1"):
-        dashboard_graficos.render_dashboard_graficos(df_fer, df_mov_fer, df_caut_fer, None, None, None, modo="ferramental")
-    elif selecao.startswith("F0"):
-        ferramental.render_dashboard_ferramental(df_fer, df_mov_fer, df_caut_fer, df_manut_fer, df_baixa_fer)
-    elif selecao.startswith("F1"):
-        ferramental.render_painel_ferramental(df_fer, df_mov_fer, df_caut_fer, df_manut_fer, df_baixa_fer, df_conc_d365)
-    elif selecao.startswith("F6"):
-        ferramental.render_operador_qrcode_fer(df_fer, df_empregados)
-    elif selecao.startswith("F2"):
-        ferramental.render_inspecao_movimentacao_fer(df_fer)
-    elif selecao.startswith("F3"):
-        ferramental.render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados)
-    elif selecao.startswith("F4"):
-        ferramental.render_manutencao_baixa_fer(df_fer, df_manut_fer, df_baixa_fer)
-    elif selecao.startswith("F5"):
-        ferramental.render_conciliacao_d365_fer(df_fer, df_conc_d365)
-    elif selecao.startswith("6"):
+    # Módulos compartilhados entre os dois ambientes
+    if selecao.startswith("👥"):
         gestor.render_modulo_usuarios(df_usuarios)
-    elif selecao.startswith("7"):
+    elif selecao.startswith("🛡️"):
         dfs_todos = [df_ativos, df_mov, df_termos, df_diverg, df_logs, df_usuarios, df_empregados]
         gestor.render_modulo_auditoria(*dfs_todos)
+    elif segmento.startswith("📦"):
+        # Ambiente: Equipamentos & Ativos
+        if selecao.startswith("📈"):
+            dashboard_graficos.render_dashboard_graficos(df_ativos, df_mov, df_termos, df_diverg, df_roubo, df_descarte, modo="equipamentos")
+        elif selecao.startswith("📋"):
+            gestor.render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregados)
+        elif selecao.startswith("📝"):
+            operacao.render_modulo_solicitacao(df_ativos, df_empregados)
+        elif selecao.startswith("✅"):
+            operacao.render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados)
+        elif selecao.startswith("📄"):
+            operacao.render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empregados)
+        elif selecao.startswith("🔬"):
+            operacao.render_modulo_laboratorio(df_ativos)
+        elif selecao.startswith("📷"):
+            operacao.render_operador_qrcode_eqp(df_ativos, df_empregados)
+        elif selecao.startswith("🚨"):
+            governanca_eqp.render_modulo_governanca_eqp(df_ativos, df_roubo, df_sem_giro, df_descarte)
+    else:
+        # Ambiente: Ferramental Usado / Reutilizável
+        if selecao.startswith("📈"):
+            dashboard_graficos.render_dashboard_graficos(df_fer, df_mov_fer, df_caut_fer, None, None, None, modo="ferramental")
+        elif selecao.startswith("📋"):
+            ferramental.render_painel_ferramental(df_fer, df_mov_fer, df_caut_fer, df_manut_fer, df_baixa_fer, df_conc_d365)
+        elif selecao.startswith("📷"):
+            ferramental.render_operador_qrcode_fer(df_fer, df_empregados)
+        elif selecao.startswith("🔍"):
+            ferramental.render_inspecao_movimentacao_fer(df_fer)
+        elif selecao.startswith("👷"):
+            ferramental.render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados)
+        elif selecao.startswith("🔧"):
+            ferramental.render_manutencao_baixa_fer(df_fer, df_manut_fer, df_baixa_fer)
+        elif selecao.startswith("⚖️"):
+            ferramental.render_conciliacao_d365_fer(df_fer, df_conc_d365)
