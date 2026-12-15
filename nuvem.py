@@ -24,8 +24,6 @@ def _conectar_supabase():
 
     try:
         chaves_encontradas = list(st.secrets.keys())
-
-        # 1. Formato direto
         for k_url in ("SUPABASE_URL", "supabase_url", "URL_SUPABASE", "URL", "url"):
             if k_url in st.secrets:
                 url = st.secrets[k_url]
@@ -35,7 +33,6 @@ def _conectar_supabase():
                 key = st.secrets[k_key]
                 break
 
-        # 2. Formato agrupado em seção [supabase] ou [connections.supabase]
         if not (url and key):
             for secao in ("supabase", "SUPABASE", "connections"):
                 if secao in st.secrets:
@@ -47,7 +44,6 @@ def _conectar_supabase():
     except Exception as e:
         st.error(f"❌ Erro ao ler `st.secrets`: {e}")
 
-    # 3. Fallback para variáveis de ambiente
     url = url or os.environ.get("SUPABASE_URL")
     key = key or os.environ.get("SUPABASE_KEY")
 
@@ -70,7 +66,22 @@ COLUNAS_ATIVOS = [
     'item', 'valor', 'equipamento', 'marca', 'modelo', 'numero_serie',
     'patrimonio', 'cautela', 'enderecamento_01', 'enderecamento_02',
     'projeto', 'coordenacao', 'nf_procisa', 'atualizado_em',
-    'condicoes_para_uso', 'acessorios', 'status_sistema'
+    'condicoes_para_uso', 'acessorios', 'status_sistema',
+    'status_cadastro', 'motivo_invalidacao'
+]
+
+LISTA_STATUS_CADASTRO = [
+    "Válido",
+    "Pendente de Regularização",
+    "Invalidado"
+]
+
+LISTA_MOTIVOS_INVALIDACAO = [
+    "Duplicidade de cadastro",
+    "Equipamento inexistente",
+    "Erro de identificação",
+    "Inclusão indevida",
+    "Outros motivos"
 ]
 
 COLUNAS_MOV = [
@@ -89,13 +100,8 @@ COLUNAS_DIVERG = [
     'status_resolucao', 'analista_responsavel', 'observacoes'
 ]
 
-COLUNAS_EMPREGADOS = [
-    'matricula', 'nome', 'cpf', 'rg', 'projeto', 'unidade'
-]
-
-COLUNAS_USUARIOS = [
-    'usuario', 'senha', 'perfil', 'nome'
-]
+COLUNAS_EMPREGADOS = ['matricula', 'nome', 'cpf', 'rg', 'projeto', 'unidade']
+COLUNAS_USUARIOS = ['usuario', 'senha', 'perfil', 'nome']
 
 COLUNAS_FERRAMENTAS = [
     'id_controle', 'codigo_d365', 'descricao_d365', 'descricao_ferramenta',
@@ -182,8 +188,14 @@ LISTA_TIPOS_MOV_FER = [
 ]
 
 # ==========================================
-# UTILITÁRIOS DE TEXTO, MATRÍCULA E DATAS
+# UTILITÁRIOS DE TEXTO, MATRÍCULA, VALIDAÇÃO E DATAS
 # ==========================================
+def is_cadastro_invalidado(row):
+    """Retorna True se o registro estiver marcado como CADASTRO INVALIDADO ou status_cadastro = Invalidado."""
+    st_sis = str(row.get('status_sistema', '') or '').strip().upper()
+    st_cad = str(row.get('status_cadastro', '') or '').strip().upper()
+    return st_sis in {'CADASTRO INVALIDADO', 'INATIVADO'} or st_cad == 'INVALIDADO'
+
 def normalizar_nome_coluna(col):
     txt = str(col or "").strip().lower()
     txt = unicodedata.normalize('NFKD', txt).encode('ASCII', 'ignore').decode('ASCII')
@@ -201,8 +213,7 @@ def limpar_texto_matricula(val):
     return txt.strip()
 
 def matricula_valida(val):
-    txt = limpar_texto_matricula(val)
-    return len(txt) > 0
+    return len(limpar_texto_matricula(val)) > 0
 
 def calcular_dias_sem_mov(data_str):
     txt = str(data_str or "").strip()
@@ -212,8 +223,7 @@ def calcular_dias_sem_mov(data_str):
     for fmt in formatos:
         try:
             dt = datetime.strptime(txt[:len(fmt) + 2].strip(), fmt)
-            diff = (datetime.now() - dt).days
-            return str(max(0, diff))
+            return str(max(0, (datetime.now() - dt).days))
         except Exception:
             continue
     return "0"
@@ -227,27 +237,19 @@ def exibir_marca_desenvolvedor():
     )
 
 # ==========================================
-# LEITURA PAGINADA E ENVIO EM LOTES (SUPERA LIMITE DE 1.000 LINHAS DO SUPABASE)
+# LEITURA PAGINADA E ENVIO EM LOTES
 # ==========================================
 def _ler_tabela_segura(nome_tabela, colunas_esperadas):
-    """Lê todos os registros da tabela usando paginação de 1.000 em 1.000."""
     if not supabase:
         return pd.DataFrame(columns=colunas_esperadas)
     try:
         todos_dados = []
         tamanho_pagina = 1000
         inicio = 0
-
         while True:
-            resp = (
-                supabase.table(nome_tabela)
-                .select("*")
-                .range(inicio, inicio + tamanho_pagina - 1)
-                .execute()
-            )
+            resp = supabase.table(nome_tabela).select("*").range(inicio, inicio + tamanho_pagina - 1).execute()
             lote = resp.data or []
             todos_dados.extend(lote)
-
             if len(lote) < tamanho_pagina:
                 break
             inicio += tamanho_pagina
@@ -258,13 +260,12 @@ def _ler_tabela_segura(nome_tabela, colunas_esperadas):
         df = pd.DataFrame(todos_dados)
         for col in colunas_esperadas:
             if col not in df.columns:
-                df[col] = ""
+                df[col] = "Válido" if col == "status_cadastro" else ""
         return df.fillna("")
     except Exception:
         return pd.DataFrame(columns=colunas_esperadas)
 
 def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=500):
-    """Envia grandes planilhas em lotes de 500 registros para evitar timeout ou limite de payload no Supabase."""
     if not supabase:
         st.error("Sem conexão com o Supabase.")
         return False
@@ -272,7 +273,7 @@ def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=500):
         df_envio = df_novo.copy()
         for col in colunas_tabela:
             if col not in df_envio.columns:
-                df_envio[col] = ""
+                df_envio[col] = "Válido" if col == "status_cadastro" else ""
         df_envio = df_envio[colunas_tabela].fillna("").astype(str)
 
         registros = df_envio.to_dict(orient="records")
@@ -295,7 +296,6 @@ def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=500):
         return False
 
 def expurgar_linhas_nulas_nuvem():
-    """Remove registros com chave vazia ou 'nan' que possam ter entrado em cargas antigas."""
     if not supabase:
         return
     try:
@@ -398,9 +398,6 @@ def calcular_uso_supabase(lista_dfs, limite_mb=500.0):
         'total_linhas': total_linhas
     }
 
-# ==========================================
-# PREFERÊNCIAS DE COLUNAS (POR SESSÃO)
-# ==========================================
 def carregar_preferencias_colunas():
     return {
         'inv': st.session_state.get('saved_cols_inv', list(COLUNAS_ATIVOS)),
@@ -434,52 +431,25 @@ def normalizar_perfil(perfil_bruto):
 
 MATRIZ_PERMISSOES = {
     "Supervisor": {
-        "dashboard": "total",
-        "incluir_item": True,
-        "editar_mestre": "total",
-        "criar_solicitacao": True,
-        "aprovar_solicitacao": True,
-        "executar_mov": True,
-        "alterar_localizacao": True,
-        "roubo_furto": "total",
-        "segregar_descarte": True,
-        "aprovar_descarte_baixa": True,
-        "inativar_registro": True,
-        "exportar": "total",
-        "gestao_usuarios": True,
-        "auditoria": "total"
+        "dashboard": "total", "incluir_item": True, "editar_mestre": "total",
+        "criar_solicitacao": True, "aprovar_solicitacao": True, "executar_mov": True,
+        "alterar_localizacao": True, "roubo_furto": "total", "segregar_descarte": True,
+        "aprovar_descarte_baixa": True, "inativar_registro": True, "exportar": "total",
+        "gestao_usuarios": True, "auditoria": "total"
     },
     "Armazenista": {
-        "dashboard": "operacional",
-        "incluir_item": True,
-        "editar_mestre": "limitado",
-        "criar_solicitacao": True,
-        "aprovar_solicitacao": False,
-        "executar_mov": True,
-        "alterar_localizacao": True,
-        "roubo_furto": "preencher",
-        "segregar_descarte": True,
-        "aprovar_descarte_baixa": False,
-        "inativar_registro": False,
-        "exportar": "total",
-        "gestao_usuarios": False,
-        "auditoria": "consulta"
+        "dashboard": "operacional", "incluir_item": True, "editar_mestre": "limitado",
+        "criar_solicitacao": True, "aprovar_solicitacao": False, "executar_mov": True,
+        "alterar_localizacao": True, "roubo_furto": "preencher", "segregar_descarte": True,
+        "aprovar_descarte_baixa": False, "inativar_registro": False, "exportar": "total",
+        "gestao_usuarios": False, "auditoria": "consulta"
     },
     "Operação Procisa": {
-        "dashboard": "consulta",
-        "incluir_item": False,
-        "editar_mestre": False,
-        "criar_solicitacao": True,
-        "aprovar_solicitacao": False,
-        "executar_mov": False,
-        "alterar_localizacao": False,
-        "roubo_furto": "comunicar",
-        "segregar_descarte": False,
-        "aprovar_descarte_baixa": False,
-        "inativar_registro": False,
-        "exportar": "limitado",
-        "gestao_usuarios": False,
-        "auditoria": "proprias"
+        "dashboard": "consulta", "incluir_item": False, "editar_mestre": False,
+        "criar_solicitacao": True, "aprovar_solicitacao": False, "executar_mov": False,
+        "alterar_localizacao": False, "roubo_furto": "comunicar", "segregar_descarte": False,
+        "aprovar_descarte_baixa": False, "inativar_registro": False, "exportar": "limitado",
+        "gestao_usuarios": False, "auditoria": "proprias"
     }
 }
 
