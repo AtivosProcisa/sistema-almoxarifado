@@ -12,6 +12,11 @@ COLUNAS_MOV = nuvem.COLUNAS_MOV
 COLUNAS_TERMOS = nuvem.COLUNAS_TERMOS
 COLUNAS_DIVERG = nuvem.COLUNAS_DIVERG
 COLUNAS_EMPREGADOS = nuvem.COLUNAS_EMPREGADOS
+LISTA_STATUS_CADASTRO = getattr(nuvem, 'LISTA_STATUS_CADASTRO', ["Válido", "Pendente de Regularização", "Invalidado"])
+LISTA_MOTIVOS_INVALIDACAO = getattr(nuvem, 'LISTA_MOTIVOS_INVALIDACAO', [
+    "Duplicidade de cadastro", "Equipamento inexistente", "Erro de identificação", "Inclusão indevida", "Outros motivos"
+])
+is_cadastro_invalidado = getattr(nuvem, 'is_cadastro_invalidado', lambda r: False)
 normalizar_nome_coluna = nuvem.normalizar_nome_coluna
 salvar_dados_massa = nuvem.salvar_dados_massa
 registrar_log_auditoria = nuvem.registrar_log_auditoria
@@ -39,46 +44,34 @@ def inicializar_prefs_nuvem():
 
 def update_cols_inv():
     st.session_state.saved_cols_inv = st.session_state.ms_inv_key
-    salvar_preferencias_colunas(
-        st.session_state.saved_cols_inv,
-        st.session_state.saved_cols_mov,
-        st.session_state.saved_cols_trm,
-        st.session_state.get('saved_cols_fer')
-    )
+    salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
 
 def update_cols_mov():
     st.session_state.saved_cols_mov = st.session_state.ms_mov_key
-    salvar_preferencias_colunas(
-        st.session_state.saved_cols_inv,
-        st.session_state.saved_cols_mov,
-        st.session_state.saved_cols_trm,
-        st.session_state.get('saved_cols_fer')
-    )
+    salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
 
 def update_cols_trm():
     st.session_state.saved_cols_trm = st.session_state.ms_trm_key
-    salvar_preferencias_colunas(
-        st.session_state.saved_cols_inv,
-        st.session_state.saved_cols_mov,
-        st.session_state.saved_cols_trm,
-        st.session_state.get('saved_cols_fer')
-    )
+    salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
 
-def formatar_badge_alerta_ativo(status_sis, cond_uso, dias_ociosos=0):
+def formatar_badge_alerta_ativo(status_sis, cond_uso, dias_ociosos=0, status_cad="Válido"):
     st_up = str(status_sis).strip().upper()
     cd_up = str(cond_uso).strip().upper()
+    sc_up = str(status_cad).strip().upper()
     try:
         d_oc = int(float(str(dias_ociosos).strip()))
     except Exception:
         d_oc = 0
 
-    if st_up == "INATIVADO":
-        return "🚫 INATIVADO"
+    if st_up in ["CADASTRO INVALIDADO", "INATIVADO"] or sc_up == "INVALIDADO":
+        return "🚫 CADASTRO INVALIDADO"
+    if sc_up == "PENDENTE DE REGULARIZAÇÃO":
+        return "⚠️ PEND. REGULARIZAÇÃO"
     if st_up == "ROUBADO/FURTADO":
         return "🚨 ROUBADO / FURTADO"
     if st_up == "SEGREGADO PARA DESCARTE":
         return "🗑️ SEGREGADO DESCARTE"
-    if d_oc > 90 and st_up not in ["BAIXADO", "INATIVADO"]:
+    if d_oc > 90 and st_up not in ["BAIXADO"]:
         return "⏳ PARADO > 90 DIAS"
     if "INAPTO" in cd_up or "REPROVADO" in cd_up or "INSERV" in cd_up:
         return "🔴 DEFEITO / BLOQUEADO"
@@ -95,7 +88,7 @@ def formatar_badge_alerta_ativo(status_sis, cond_uso, dias_ociosos=0):
     return f"⚪ {st_up}"
 
 # ==========================================
-# MÓDULO 1: PAINEL OPERACIONAL DE EQUIPAMENTOS (COM HIERARQUIA RBAC)
+# MÓDULO 1: PAINEL OPERACIONAL DE EQUIPAMENTOS
 # ==========================================
 def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregados):
     inicializar_prefs_nuvem()
@@ -115,7 +108,6 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
             st.session_state.resumo_ultima_operacao = None
             st.rerun()
 
-    # Montagem dinâmica das abas conforme o nível de acesso
     abas_nomes = ["📋 Estoque Segmentado por Status"]
     if perm_editar in ["total", "limitado"]:
         abas_nomes.append("✏️ Editar Equipamento Carregado")
@@ -127,12 +119,14 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
     if perm_exportar == "total":
         abas_nomes.append("📥 Importar / Exportar & Backup")
     if perm_inativar:
-        abas_nomes.append("🚫 Inativar Registos (Supervisor)")
+        abas_nomes.append("🚫 Invalidar Cadastro (Supervisor)")
+    if perfil_atual != "Operação Procisa":
+        abas_nomes.append("📜 HISTÓRICO DE CADASTROS INVALIDADOS")
 
     abas = st.tabs(abas_nomes)
     mapa_abas = {nome: aba for nome, aba in zip(abas_nomes, abas)}
 
-    # --- ABA: ESTOQUE SEGMENTADO POR STATUS (TODOS OS PERFIS) ---
+    # --- ABA: ESTOQUE SEGMENTADO POR STATUS (EXCLUI CADASTROS INVALIDADOS) ---
     with mapa_abas["📋 Estoque Segmentado por Status"]:
         cf0, cf1, cf_ex, cf2, cf3, cf4 = st.columns([1.2, 1.8, 0.7, 1.0, 1.0, 0.6])
         with cf0:
@@ -152,31 +146,20 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                 st.caption("Selecione as colunas visíveis:")
                 if st.button("🔄 Mostrar Todas", key="btn_reset_inv", use_container_width=True):
                     st.session_state.saved_cols_inv = list(COLUNAS_ATIVOS)
-                    salvar_preferencias_colunas(
-                        st.session_state.saved_cols_inv,
-                        st.session_state.saved_cols_mov,
-                        st.session_state.saved_cols_trm,
-                        st.session_state.get('saved_cols_fer')
-                    )
+                    salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
                     st.rerun()
-                st.multiselect(
-                    "Colunas (Salvo na nuvem):",
-                    options=COLUNAS_ATIVOS,
-                    default=[c for c in st.session_state.saved_cols_inv if c in COLUNAS_ATIVOS],
-                    key="ms_inv_key",
-                    on_change=update_cols_inv,
-                    label_visibility="collapsed"
-                )
+                st.multiselect("Colunas:", options=COLUNAS_ATIVOS, default=[c for c in st.session_state.saved_cols_inv if c in COLUNAS_ATIVOS], key="ms_inv_key", on_change=update_cols_inv, label_visibility="collapsed")
 
-        cols_para_exibir = [c for c in st.session_state.saved_cols_inv if c in COLUNAS_ATIVOS]
-        if not cols_para_exibir:
-            cols_para_exibir = list(COLUNAS_ATIVOS)
+        cols_para_exibir = [c for c in st.session_state.saved_cols_inv if c in COLUNAS_ATIVOS] or list(COLUNAS_ATIVOS)
 
         if not df_ativos.empty:
             df_base = df_ativos.copy()
             for c_at in COLUNAS_ATIVOS:
                 if c_at not in df_base.columns:
-                    df_base[c_at] = ""
+                    df_base[c_at] = "Válido" if c_at == "status_cadastro" else ""
+
+            # Exclui cadastros invalidados das abas operacionais
+            df_base = df_base[~df_base.apply(is_cadastro_invalidado, axis=1)].copy()
 
             if f_coord != "Todas Coord.":
                 df_base = df_base[df_base['coordenacao'] == f_coord]
@@ -210,15 +193,15 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
             df_g_uso = df_base[st_s == 'EM USO']
             df_g_manut = df_base[st_s.str.contains('MANUTEN', na=False) | cd_s.str.contains('REPROV|INAPTO', na=False)]
             df_g_trans = df_base[st_s.str.contains('TRÂNSITO|TRANSITO', na=False)]
-            df_g_baix = df_base[(st_s.isin(['BAIXADO', 'INATIVADO', 'ROUBADO/FURTADO', 'SEGREGADO PARA DESCARTE'])) | cd_s.str.contains('INSERV', na=False)]
-            df_g_parado = df_base[(dias_oc > 90) & (~st_s.isin(['BAIXADO', 'INATIVADO']))]
+            df_g_baix = df_base[(st_s.isin(['BAIXADO', 'ROUBADO/FURTADO', 'SEGREGADO PARA DESCARTE'])) | cd_s.str.contains('INSERV', na=False)]
+            df_g_parado = df_base[(dias_oc > 90) & (~st_s.isin(['BAIXADO']))]
 
             sub_abas_eqp = st.tabs([
                 f"🟢 Disponível ({len(df_g_disp)})",
                 f"🔵 Em Uso / Campo ({len(df_g_uso)})",
                 f"🟠 Em Manutenção / Lab ({len(df_g_manut)})",
                 f"🟡 Em Trânsito ({len(df_g_trans)})",
-                f"⚪ Baixado / Segregado / Inativo ({len(df_g_baix)})",
+                f"⚪ Baixado / Segregado ({len(df_g_baix)})",
                 f"⏳ Parado > 90 Dias ({len(df_g_parado)})"
             ])
 
@@ -234,7 +217,8 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                                 lambda r: formatar_badge_alerta_ativo(
                                     r.get('status_sistema', ''),
                                     r.get('condicoes_para_uso', ''),
-                                    calcular_dias_sem_mov(r.get('atualizado_em', ''))
+                                    calcular_dias_sem_mov(r.get('atualizado_em', '')),
+                                    r.get('status_cadastro', 'Válido')
                                 ), axis=1
                             )
                         )
@@ -242,7 +226,6 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                     else:
                         st.info("Nenhum equipamento enquadrado nesta categoria no momento.")
 
-            # Exportação limitada para Operação Procisa (apenas a consulta filtrada atual)
             if perm_exportar == "limitado":
                 st.download_button(
                     "📥 Exportar Consulta Atual (.xlsx)",
@@ -252,23 +235,18 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
         else:
             st.info("Nenhum ativo registado na base no momento.")
 
-    # --- ABA: EDITAR EQUIPAMENTO CARREGADO (TOTAL: SUPERVISOR | LIMITADO: ARMAZENISTA) ---
+    # --- ABA: EDITAR EQUIPAMENTO CARREGADO ---
     if "✏️ Editar Equipamento Carregado" in mapa_abas:
         with mapa_abas["✏️ Editar Equipamento Carregado"]:
             is_supervisor = (perm_editar == "total")
             st.subheader("✏️ Editar Informações de Equipamento Carregado")
-            if is_supervisor:
-                st.caption("Acesso Total (Supervisor): alterações críticas (Nº de Série, Baixa, Inativação ou ajuste de localização) exigem motivo obrigatório para Auditoria.")
-            else:
-                st.caption("Acesso Operacional (Armazenista): edição permitida para localização, condição física e acessórios. Alteração de Série, Valor ou Baixa Definitiva é restrita ao Supervisor.")
-
             seletor_fn = getattr(operacao, 'render_seletor_excel_equipamentos', None)
-            df_edit_sel = seletor_fn(df_ativos, "edit_manual_eqp", multiplo=False, altura=190) if (seletor_fn and not df_ativos.empty) else pd.DataFrame()
+            df_ativos_edit = df_ativos.copy() if is_supervisor else df_ativos[~df_ativos.apply(is_cadastro_invalidado, axis=1)].copy()
+            df_edit_sel = seletor_fn(df_ativos_edit, "edit_manual_eqp", multiplo=False, altura=190) if (seletor_fn and not df_ativos_edit.empty) else pd.DataFrame()
 
             if not df_edit_sel.empty:
                 reg_antigo = df_edit_sel.iloc[0].to_dict()
                 pat_alvo = str(reg_antigo['patrimonio']).strip()
-
                 st.info(f"🔧 **Editando Patrimônio:** `{pat_alvo}` — {reg_antigo.get('equipamento', '')} {reg_antigo.get('marca', '')} {reg_antigo.get('modelo', '')}")
 
                 with st.form(f"form_editar_ativo_{pat_alvo}"):
@@ -287,7 +265,7 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                         ed_cautela = st.text_input("Cautela (Local/Responsável)", value=str(reg_antigo.get('cautela', '')))
                         ed_end1 = st.text_input("Endereçamento 01 (LOCAL)", value=str(reg_antigo.get('enderecamento_01', '')))
                         ed_end2 = st.text_input("Endereçamento 02 (Descri. Local)", value=str(reg_antigo.get('enderecamento_02', '')))
-                        op_st = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado", "Inativado"] if is_supervisor else ["Disponível", "Em uso", "Em manutenção", "Em trânsito"]
+                        op_st = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado", "CADASTRO INVALIDADO"] if is_supervisor else ["Disponível", "Em uso", "Em manutenção", "Em trânsito"]
                         st_at = str(reg_antigo.get('status_sistema', 'Disponível'))
                         if st_at not in op_st:
                             op_st.append(st_at)
@@ -300,36 +278,47 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                         ed_cond = st.selectbox("Condições para Uso", op_cd, index=op_cd.index(cd_at) if cd_at in op_cd else 0)
                         ed_acess = st.text_input("Acessórios / Observações", value=str(reg_antigo.get('acessorios', '')))
 
+                    c_sc1, c_sc2 = st.columns(2)
+                    with c_sc1:
+                        sc_at = str(reg_antigo.get('status_cadastro', 'Válido') or 'Válido')
+                        if sc_at not in LISTA_STATUS_CADASTRO:
+                            sc_at = "Válido"
+                        ed_status_cad = st.selectbox("Status do Cadastro (Supervisor):", LISTA_STATUS_CADASTRO, index=LISTA_STATUS_CADASTRO.index(sc_at), disabled=not is_supervisor)
+                    with c_sc2:
+                        ed_motivo_inv = st.text_input("Motivo da Invalidação (se Invalidado):", value=str(reg_antigo.get('motivo_invalidacao', '')), disabled=not is_supervisor)
+
                     motivo_ed = st.text_input("Motivo da Edição Manual * (Obrigatório para alterações críticas e auditoria):")
 
                     if st.form_submit_button("💾 Salvar Alterações e Auditar", type="primary"):
+                        status_sis_final = "CADASTRO INVALIDADO" if ed_status_cad == "Invalidado" else ed_status
+                        status_cad_final = "Invalidado" if status_sis_final == "CADASTRO INVALIDADO" else ed_status_cad
+
+                        if (not is_supervisor) and status_sis_final in ["Baixado", "CADASTRO INVALIDADO"] and st_at not in ["Baixado", "CADASTRO INVALIDADO"]:
+                            st.error("⛔ Apenas o Supervisor pode efetuar baixa definitiva ou invalidar cadastro.")
+                            st.stop()
+                        if status_cad_final == "Invalidado" and not ed_motivo_inv.strip():
+                            st.error("⛔ Informe o Motivo da Invalidação para marcar o cadastro como Invalidado.")
+                            st.stop()
+
                         novos_dados = {
-                            'item': ed_item.strip(),
-                            'valor': ed_valor.strip(),
-                            'equipamento': ed_eqp.strip(),
-                            'marca': ed_marca.strip(),
-                            'modelo': ed_modelo.strip(),
-                            'numero_serie': ed_serie.strip(),
+                            'item': ed_item.strip(), 'valor': ed_valor.strip(),
+                            'equipamento': ed_eqp.strip(), 'marca': ed_marca.strip(),
+                            'modelo': ed_modelo.strip(), 'numero_serie': ed_serie.strip(),
                             'cautela': ed_cautela.strip(),
                             'enderecamento_01': ed_end1.strip().upper(),
                             'enderecamento_02': ed_end2.strip().upper(),
-                            'projeto': ed_proj.strip(),
-                            'coordenacao': ed_coord.strip(),
-                            'nf_procisa': ed_nf.strip(),
-                            'condicoes_para_uso': ed_cond,
+                            'projeto': ed_proj.strip(), 'coordenacao': ed_coord.strip(),
+                            'nf_procisa': ed_nf.strip(), 'condicoes_para_uso': ed_cond,
                             'acessorios': ed_acess.strip(),
-                            'status_sistema': ed_status,
+                            'status_sistema': status_sis_final,
+                            'status_cadastro': status_cad_final,
+                            'motivo_invalidacao': ed_motivo_inv.strip() if status_cad_final == "Invalidado" else "",
                             'atualizado_em': datetime.now().strftime('%Y-%m-%d')
                         }
 
-                        # Bloqueio de segurança para Armazenista tentar baixar/inativar
-                        if (not is_supervisor) and ed_status in ["Baixado", "Inativado"] and st_at not in ["Baixado", "Inativado"]:
-                            st.error("⛔ Apenas o Supervisor pode efetuar baixa definitiva ou inativação.")
-                            st.stop()
-
                         mudancas = []
                         alteracao_critica = False
-                        campos_criticos = {'numero_serie', 'enderecamento_01', 'enderecamento_02', 'cautela', 'status_sistema'}
+                        campos_criticos = {'numero_serie', 'enderecamento_01', 'enderecamento_02', 'cautela', 'status_sistema', 'status_cadastro'}
                         for k_campo, v_novo in novos_dados.items():
                             if k_campo == 'atualizado_em':
                                 continue
@@ -342,21 +331,19 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                         if not mudancas:
                             st.warning("Nenhuma alteração foi detectada nos campos.")
                         elif alteracao_critica and not motivo_ed.strip():
-                            st.error("⛔ Controle Especial: É obrigatório informar o **Motivo da Edição Manual** ao alterar Série, Localização/Endereçamento, Cautela ou Status.")
+                            st.error("⛔ Controle Especial: É obrigatório informar o **Motivo da Edição Manual** ao alterar Série, Localização, Cautela ou Status.")
                         else:
                             try:
                                 supabase.table('ativos_master').update(novos_dados).eq('patrimonio', pat_alvo).execute()
-                                resumo_mudancas = " | ".join(mudancas)
-                                if motivo_ed.strip():
-                                    resumo_mudancas = f"[Motivo: {motivo_ed.strip()}] " + resumo_mudancas
+                                resumo_mudancas = f"[Motivo: {motivo_ed.strip()}] " + " | ".join(mudancas) if motivo_ed.strip() else " | ".join(mudancas)
                                 registrar_log_auditoria("EDIÇÃO MANUAL (EQUIPAMENTO)", pat_alvo, resumo_mudancas)
                                 st.cache_data.clear()
-                                st.success(f"✅ Equipamento `{pat_alvo}` atualizado e registrado na Auditoria ({len(mudancas)} campo(s) alterado(s))!")
+                                st.success(f"✅ Equipamento `{pat_alvo}` atualizado e auditado!")
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Erro ao atualizar equipamento: {e}")
 
-    # --- ABA: CADASTRAR NOVO EQUIPAMENTO (SUPERVISOR E ARMAZENISTA) ---
+    # --- ABA: CADASTRAR NOVO EQUIPAMENTO ---
     if "➕ Cadastrar Novo Equipamento" in mapa_abas:
         with mapa_abas["➕ Cadastrar Novo Equipamento"]:
             st.subheader("➕ Cadastrar Novo Equipamento")
@@ -393,43 +380,35 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                             st.error("⛔ Este patrimônio já existe. Use a aba 'Editar Equipamento Carregado' ou solicite ao Supervisor.")
                         else:
                             dados_novo = {
-                                'item': cad_item.strip(),
-                                'valor': cad_valor.strip(),
-                                'equipamento': cad_equipamento.strip(),
-                                'marca': cad_marca.strip(),
-                                'modelo': cad_modelo.strip(),
-                                'numero_serie': cad_serie.strip(),
-                                'patrimonio': pat_limpo,
-                                'cautela': cad_cautela.strip(),
+                                'item': cad_item.strip(), 'valor': cad_valor.strip(),
+                                'equipamento': cad_equipamento.strip(), 'marca': cad_marca.strip(),
+                                'modelo': cad_modelo.strip(), 'numero_serie': cad_serie.strip(),
+                                'patrimonio': pat_limpo, 'cautela': cad_cautela.strip(),
                                 'enderecamento_01': cad_end1.strip().upper(),
                                 'enderecamento_02': cad_end2.strip().upper(),
-                                'projeto': cad_projeto.strip(),
-                                'coordenacao': cad_coord.strip(),
+                                'projeto': cad_projeto.strip(), 'coordenacao': cad_coord.strip(),
                                 'nf_procisa': cad_nf.strip(),
                                 'atualizado_em': datetime.now().strftime('%Y-%m-%d'),
-                                'condicoes_para_uso': cad_condicao,
-                                'acessorios': cad_acessorios.strip(),
-                                'status_sistema': cad_status
+                                'condicoes_para_uso': cad_condicao, 'acessorios': cad_acessorios.strip(),
+                                'status_sistema': cad_status,
+                                'status_cadastro': 'Válido',
+                                'motivo_invalidacao': ''
                             }
                             try:
                                 if ja_existia:
                                     supabase.table('ativos_master').update(dados_novo).eq('patrimonio', pat_limpo).execute()
-                                    tipo_op = "ATUALIZAÇÃO MANUAL"
-                                    qtd_depois = qtd_antes
+                                    tipo_op, qtd_depois = "ATUALIZAÇÃO MANUAL", qtd_antes
                                 else:
                                     supabase.table('ativos_master').insert(dados_novo).execute()
-                                    tipo_op = "CADASTRO MANUAL"
-                                    qtd_depois = qtd_antes + 1
+                                    tipo_op, qtd_depois = "CADASTRO MANUAL", qtd_antes + 1
 
                                 st.cache_data.clear()
                                 registrar_log_auditoria(tipo_op, pat_limpo, f"Ativo {pat_limpo} ({cad_marca} {cad_modelo}) salvo via formulário.")
                                 st.session_state.resumo_ultima_operacao = {
                                     'titulo': f"Cadastro/Atualização Concluída ({pat_limpo})",
                                     'hora': datetime.now().strftime('%d/%m/%Y %H:%M:%S'),
-                                    'qtd_antes': qtd_antes,
-                                    'novos': 0 if ja_existia else 1,
-                                    'atualizados': 1 if ja_existia else 0,
-                                    'qtd_depois': qtd_depois
+                                    'qtd_antes': qtd_antes, 'novos': 0 if ja_existia else 1,
+                                    'atualizados': 1 if ja_existia else 0, 'qtd_depois': qtd_depois
                                 }
                                 st.rerun()
                             except Exception as err:
@@ -442,18 +421,11 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
         with mapa_abas["📜 Histórico de Movimentações"]:
             c_hm1, c_hm2 = st.columns([4.3, 0.7])
             with c_hm1:
-                busca_hm = st.text_input("🔍 Filtrar Histórico de Movimentações:", label_visibility="collapsed", placeholder="🔍 Buscar por ID Mov, Patrimônio, Origem, Destino ou Solicitante...")
+                busca_hm = st.text_input("🔍 Filtrar Movimentações:", label_visibility="collapsed", placeholder="🔍 Buscar por ID Mov, Patrimônio, Origem, Destino ou Solicitante...")
             with c_hm2:
                 with st.popover("👁️ Colunas", use_container_width=True):
-                    st.multiselect(
-                        "Colunas (Movimentações):",
-                        options=COLUNAS_MOV,
-                        default=[c for c in st.session_state.saved_cols_mov if c in COLUNAS_MOV],
-                        key="ms_mov_key",
-                        on_change=update_cols_mov,
-                        label_visibility="collapsed"
-                    )
-            cols_m_exibir = [c for c in (st.session_state.saved_cols_mov if st.session_state.saved_cols_mov else COLUNAS_MOV) if c in df_mov.columns] if not df_mov.empty else COLUNAS_MOV
+                    st.multiselect("Colunas (Movimentações):", options=COLUNAS_MOV, default=[c for c in st.session_state.saved_cols_mov if c in COLUNAS_MOV], key="ms_mov_key", on_change=update_cols_mov, label_visibility="collapsed")
+            cols_m_exibir = [c for c in (st.session_state.saved_cols_mov or COLUNAS_MOV) if c in df_mov.columns] if not df_mov.empty else COLUNAS_MOV
             df_m_show = df_mov.copy()
             if not df_m_show.empty and busca_hm.strip():
                 tm = busca_hm.strip().lower()
@@ -465,18 +437,11 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
         with mapa_abas["📄 Termos Emitidos"]:
             c_ht1, c_ht2 = st.columns([4.3, 0.7])
             with c_ht1:
-                busca_ht = st.text_input("🔍 Filtrar Termos Emitidos:", label_visibility="collapsed", placeholder="🔍 Buscar por ID Termo, Patrimônio, Responsável ou Matrícula...")
+                busca_ht = st.text_input("🔍 Filtrar Termos:", label_visibility="collapsed", placeholder="🔍 Buscar por ID Termo, Patrimônio, Responsável ou Matrícula...")
             with c_ht2:
                 with st.popover("👁️ Colunas", use_container_width=True):
-                    st.multiselect(
-                        "Colunas (Termos):",
-                        options=COLUNAS_TERMOS,
-                        default=[c for c in st.session_state.saved_cols_trm if c in COLUNAS_TERMOS],
-                        key="ms_trm_key",
-                        on_change=update_cols_trm,
-                        label_visibility="collapsed"
-                    )
-            cols_t_exibir = [c for c in (st.session_state.saved_cols_trm if st.session_state.saved_cols_trm else COLUNAS_TERMOS) if c in df_termos.columns] if not df_termos.empty else COLUNAS_TERMOS
+                    st.multiselect("Colunas (Termos):", options=COLUNAS_TERMOS, default=[c for c in st.session_state.saved_cols_trm if c in COLUNAS_TERMOS], key="ms_trm_key", on_change=update_cols_trm, label_visibility="collapsed")
+            cols_t_exibir = [c for c in (st.session_state.saved_cols_trm or COLUNAS_TERMOS) if c in df_termos.columns] if not df_termos.empty else COLUNAS_TERMOS
             df_t_show = df_termos.copy()
             if not df_t_show.empty and busca_ht.strip():
                 tt = busca_ht.strip().lower()
@@ -511,11 +476,8 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                 if st.download_button("📥 Baixar Relatório Divergências (.xlsx)", data=converter_df_excel_simples(df_d_exp, "Divergencias"), file_name=f"Divergencias_Procisa_{stamp}.xlsx", use_container_width=True):
                     registrar_log_auditoria("EXPORTAÇÃO EXCEL", "Divergências", f"Download de {len(df_d_exp)} divergências.")
                 backup_bytes = gerar_backup_completo_excel({
-                    "Ativos_Master": df_a_exp,
-                    "Colaboradores": df_e_exp,
-                    "Movimentacoes": df_m_exp,
-                    "Termos": df_t_exp,
-                    "Divergencias": df_d_exp
+                    "Ativos_Master": df_a_exp, "Colaboradores": df_e_exp,
+                    "Movimentacoes": df_m_exp, "Termos": df_t_exp, "Divergencias": df_d_exp
                 })
                 if st.download_button("📦 Baixar Backup Completo (Multi-Abas)", data=backup_bytes, file_name=f"Backup_Geral_Procisa_{stamp}.xlsx", type="primary", use_container_width=True):
                     registrar_log_auditoria("BACKUP COMPLETO", "Sistema", "Exportação de todas as tabelas em arquivo multi-abas.")
@@ -532,6 +494,10 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                         df_up.columns = [normalizar_nome_coluna(c) for c in df_up.columns]
                         if 'status_sistema' not in df_up.columns:
                             df_up['status_sistema'] = 'Disponível'
+                        if 'status_cadastro' not in df_up.columns:
+                            df_up['status_cadastro'] = 'Válido'
+                        if 'motivo_invalidacao' not in df_up.columns:
+                            df_up['motivo_invalidacao'] = ''
                         if 'enderecamento_01' not in df_up.columns:
                             df_up['enderecamento_01'] = ''
                         if 'enderecamento_02' not in df_up.columns:
@@ -546,10 +512,8 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
 
                             atuais_set = set(df_ativos['patrimonio'].astype(str).str.strip()) if not df_ativos.empty else set()
                             novos_set = set(df_up['patrimonio'])
-                            qtd_antes = len(atuais_set)
-                            qtd_novos = len(novos_set - atuais_set)
-                            qtd_atualizados = len(novos_set.intersection(atuais_set))
-                            qtd_depois = len(atuais_set.union(novos_set))
+                            qtd_antes, qtd_novos = len(atuais_set), len(novos_set - atuais_set)
+                            qtd_atualizados, qtd_depois = len(novos_set.intersection(atuais_set)), len(atuais_set.union(novos_set))
 
                             st.caption(f"Antes: **{qtd_antes}** | Novos: **+{qtd_novos}** | Atualizados: **{qtd_atualizados}** | Projeção: **{qtd_depois}**")
                             st.dataframe(df_up.head(3), use_container_width=True)
@@ -562,10 +526,8 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                                         st.session_state.resumo_ultima_operacao = {
                                             'titulo': f"Envio da planilha '{arquivo_up.name}' concluído!",
                                             'hora': datetime.now().strftime('%d/%m/%Y %H:%M:%S'),
-                                            'qtd_antes': qtd_antes,
-                                            'novos': qtd_novos,
-                                            'atualizados': qtd_atualizados,
-                                            'qtd_depois': qtd_depois
+                                            'qtd_antes': qtd_antes, 'novos': qtd_novos,
+                                            'atualizados': qtd_atualizados, 'qtd_depois': qtd_depois
                                         }
                                         st.rerun()
                     except Exception as e:
@@ -585,9 +547,7 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                             df_emp_up = df_emp_up[df_emp_up['matricula'].apply(matricula_valida)].copy()
                             df_emp_up['matricula'] = df_emp_up['matricula'].apply(limpar_texto_matricula)
                             df_emp_up = df_emp_up.drop_duplicates(subset=['matricula'], keep='last')
-                            ignorados = total_lido - len(df_emp_up)
-
-                            st.caption(f"**{len(df_emp_up)}** colaboradores válidos prontos ({ignorados} linhas sem matrícula ignoradas).")
+                            st.caption(f"**{len(df_emp_up)}** colaboradores válidos prontos ({total_lido - len(df_emp_up)} linhas sem matrícula ignoradas).")
                             st.dataframe(df_emp_up.head(3), use_container_width=True)
 
                             if st.button("🚀 Subir Base de Colaboradores", type="primary"):
@@ -600,59 +560,80 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                     except Exception as e:
                         st.error(f"Erro ao ler arquivo: {e}")
 
-    # --- ABA: INATIVAÇÃO AUDITADA (NO LUGAR DE EXCLUSÃO DEFINITIVA — APENAS SUPERVISOR) ---
-    if "🚫 Inativar Registos (Supervisor)" in mapa_abas:
-        with mapa_abas["🚫 Inativar Registos (Supervisor)"]:
-            st.subheader("🚫 Cancelamento / Inativação de Registos (Preservação de Auditoria)")
-            st.info("Para preservar rastreabilidade e auditoria, os equipamentos **não são apagados do banco**. Eles recebem o status **`Inativado`** com registro obrigatório de motivo, usuário, data e hora.")
+    # --- ABA: INVALIDAR CADASTRO (EXCLUSIVO SUPERVISOR) ---
+    if "🚫 Invalidar Cadastro (Supervisor)" in mapa_abas:
+        with mapa_abas["🚫 Invalidar Cadastro (Supervisor)"]:
+            st.subheader("🚫 Invalidar Cadastro (Registro Incorreto / Sem Validade Operacional)")
+            st.info("Registros invalidados recebem o status **`CADASTRO INVALIDADO`**, são removidos dos indicadores operacionais e das filas de movimentação, e ficam preservados no **HISTÓRICO DE CADASTROS INVALIDADOS** para auditoria.")
 
             if not df_ativos.empty:
-                df_ativos_inativar = df_ativos[df_ativos['status_sistema'].astype(str).str.upper() != 'INATIVADO'].copy()
-                busca_inat = st.text_input("🔍 Filtrar ativos antes de marcar (Patrimônio, Série, Equipamento ou Cautela):")
-                cols_inat = [c for c in ['patrimonio', 'equipamento', 'marca', 'modelo', 'numero_serie', 'status_sistema', 'cautela'] if c in df_ativos_inativar.columns]
-                df_inat_view = df_ativos_inativar[cols_inat].copy()
-                if busca_inat.strip():
-                    t_i = busca_inat.strip().lower()
-                    df_inat_view = df_inat_view[df_inat_view.astype(str).apply(lambda x: x.str.lower().str.contains(t_i, na=False)).any(axis=1)]
+                df_validos_inv = df_ativos[~df_ativos.apply(is_cadastro_invalidado, axis=1)].copy()
+                busca_inv = st.text_input("🔍 Filtrar ativos antes de marcar (Patrimônio, Série, Equipamento ou Cautela):")
+                cols_inv = [c for c in ['patrimonio', 'equipamento', 'marca', 'modelo', 'numero_serie', 'status_sistema', 'status_cadastro', 'cautela'] if c in df_validos_inv.columns]
+                df_inv_view = df_validos_inv[cols_inv].copy()
+                if busca_inv.strip():
+                    t_i = busca_inv.strip().lower()
+                    df_inv_view = df_inv_view[df_inv_view.astype(str).apply(lambda x: x.str.lower().str.contains(t_i, na=False)).any(axis=1)]
 
-                df_inat_view.insert(0, "Inativar", False)
-                df_edit_inat = st.data_editor(
-                    df_inat_view,
-                    hide_index=True,
-                    use_container_width=True,
-                    height=340,
-                    disabled=[c for c in df_inat_view.columns if c != "Inativar"],
-                    column_config={"Inativar": st.column_config.CheckboxColumn("🚫 Inativar?", default=False)},
-                    key="editor_inat_ativos"
+                df_inv_view.insert(0, "Invalidar", False)
+                df_edit_inv = st.data_editor(
+                    df_inv_view, hide_index=True, use_container_width=True, height=320,
+                    disabled=[c for c in df_inv_view.columns if c != "Invalidar"],
+                    column_config={"Invalidar": st.column_config.CheckboxColumn("🚫 Invalidar?", default=False)},
+                    key="editor_inv_ativos"
                 )
 
-                sel_inat = df_edit_inat[df_edit_inat["Inativar"] == True]
-                if not sel_inat.empty:
-                    pats_inat = sel_inat['patrimonio'].astype(str).tolist()
-                    st.warning(f"⚠️ **{len(pats_inat)} equipamento(s)** selecionado(s) para inativação: `{', '.join(pats_inat)}`")
-                    motivo_inat = st.text_input("Motivo Obrigatório da Inativação / Cancelamento *:")
-                    if st.button(f"🚫 Confirmar Inativação de {len(pats_inat)} Equipamento(s)", type="primary"):
-                        if not motivo_inat.strip():
-                            st.error("⛔ É obrigatório preencher o motivo da inativação para registro na Auditoria.")
+                sel_inv = df_edit_inv[df_edit_inv["Invalidar"] == True]
+                if not sel_inv.empty:
+                    pats_inv = sel_inv['patrimonio'].astype(str).tolist()
+                    st.warning(f"⚠️ **{len(pats_inv)} cadastro(s)** selecionado(s) para invalidação: `{', '.join(pats_inv)}`")
+                    c_m1, c_m2 = st.columns(2)
+                    with c_m1:
+                        motivo_inv_sel = st.selectbox("Motivo da Invalidação *:", LISTA_MOTIVOS_INVALIDACAO)
+                    with c_m2:
+                        obs_inv = st.text_input("Observação / Detalhamento (Obrigatório se 'Outros motivos'):")
+
+                    if st.button(f"🚫 Confirmar CADASTRO INVALIDADO ({len(pats_inv)} item/itens)", type="primary"):
+                        if motivo_inv_sel == "Outros motivos" and not obs_inv.strip():
+                            st.error("⛔ Para 'Outros motivos', é obrigatório preencher a Observação / Detalhamento.")
                         else:
                             try:
                                 hoje_s = datetime.now().strftime('%Y-%m-%d')
-                                for p_in in pats_inat:
+                                motivo_final = f"{motivo_inv_sel} — {obs_inv.strip()}" if obs_inv.strip() else motivo_inv_sel
+                                for p_in in pats_inv:
                                     supabase.table('ativos_master').update({
-                                        'status_sistema': 'Inativado',
+                                        'status_sistema': 'CADASTRO INVALIDADO',
+                                        'status_cadastro': 'Invalidado',
+                                        'motivo_invalidacao': motivo_final,
                                         'atualizado_em': hoje_s,
-                                        'acessorios': f"[INATIVADO em {hoje_s}: {motivo_inat.strip()}]"
+                                        'acessorios': f"[CADASTRO INVALIDADO em {hoje_s}: {motivo_final}]"
                                     }).eq('patrimonio', p_in).execute()
-                                registrar_log_auditoria(
-                                    "INATIVAÇÃO AUDITADA",
-                                    f"{len(pats_inat)} itens",
-                                    f"Motivo: {motivo_inat.strip()} | Patrimônios: {', '.join(pats_inat)}"
-                                )
+                                registrar_log_auditoria("CADASTRO INVALIDADO", f"{len(pats_inv)} itens", f"Motivo: {motivo_final} | Patrimônios: {', '.join(pats_inv)}")
                                 st.cache_data.clear()
-                                st.success(f"✅ {len(pats_inat)} equipamento(s) inativado(s) com rastreabilidade preservada!")
+                                st.success(f"✅ {len(pats_inv)} registro(s) marcado(s) como `CADASTRO INVALIDADO` com trilha de auditoria!")
                                 st.rerun()
                             except Exception as e:
-                                st.error(f"Erro ao inativar: {e}")
+                                st.error(f"Erro ao invalidar cadastro: {e}")
+            else:
+                st.info("Base de ativos vazia.")
+
+    # --- ABA: HISTÓRICO DE CADASTROS INVALIDADOS ---
+    if "📜 HISTÓRICO DE CADASTROS INVALIDADOS" in mapa_abas:
+        with mapa_abas["📜 HISTÓRICO DE CADASTROS INVALIDADOS"]:
+            st.subheader("📜 HISTÓRICO DE CADASTROS INVALIDADOS")
+            st.caption("Registros criados incorretamente e bloqueados para operação. Preservados exclusivamente para rastreabilidade e auditoria.")
+            if not df_ativos.empty:
+                df_hist_inv = df_ativos[df_ativos.apply(is_cadastro_invalidado, axis=1)].copy()
+                if not df_hist_inv.empty:
+                    cols_hi = [c for c in ['patrimonio', 'equipamento', 'marca', 'modelo', 'numero_serie', 'status_sistema', 'status_cadastro', 'motivo_invalidacao', 'atualizado_em', 'acessorios'] if c in df_hist_inv.columns]
+                    st.dataframe(df_hist_inv[cols_hi], use_container_width=True, hide_index=True, height=380)
+                    st.download_button(
+                        "📥 Exportar Histórico de Cadastros Invalidados (.xlsx)",
+                        data=converter_df_excel_simples(df_hist_inv[cols_hi], "Cadastros_Invalidados"),
+                        file_name=f"Historico_Cadastros_Invalidados_{datetime.now().strftime('%Y%m%d')}.xlsx"
+                    )
+                else:
+                    st.success("Nenhum cadastro invalidado registrado até o momento.")
             else:
                 st.info("Base de ativos vazia.")
 
@@ -670,7 +651,6 @@ def render_modulo_usuarios(df_usuarios):
     st.subheader("👥 Painel Admin — Gestão de Usuários e Perfis de Acesso")
 
     aba_listar, aba_novo, aba_editar = st.tabs(["Visão Geral", "Novo Usuário", "Editar / Bloquear Usuário"])
-
     with aba_listar:
         st.dataframe(df_usuarios, use_container_width=True, hide_index=True)
 
@@ -690,14 +670,11 @@ def render_modulo_usuarios(df_usuarios):
                     if not df_usuarios.empty and login_limpo in df_usuarios['usuario'].values:
                         st.error("Este login já existe! Escolha outro.")
                     else:
-                        novo_registo = {
-                            'usuario': login_limpo,
-                            'senha': str(nova_senha).strip(),
-                            'perfil': novo_perfil,
-                            'nome': novo_nome.strip()
-                        }
                         try:
-                            supabase.table('usuarios').insert(novo_registo).execute()
+                            supabase.table('usuarios').insert({
+                                'usuario': login_limpo, 'senha': str(nova_senha).strip(),
+                                'perfil': novo_perfil, 'nome': novo_nome.strip()
+                            }).execute()
                             st.cache_data.clear()
                             registrar_log_auditoria("CRIAÇÃO USUÁRIO", login_limpo, f"Usuário '{novo_nome.strip()}' criado com perfil '{novo_perfil}'.")
                             st.success(f"✅ Usuário {novo_nome} cadastrado com sucesso!")
@@ -722,15 +699,11 @@ def render_modulo_usuarios(df_usuarios):
                     perfil_edit = st.selectbox("Mudar Perfil / Status", opcoes_p_ed, index=idx_p)
 
                 motivo_u = st.text_input("Motivo da Alteração / Bloqueio (Para Auditoria):")
-
                 col_bt1, col_bt2 = st.columns(2)
                 with col_bt1:
                     if st.button("💾 Salvar Alterações", use_container_width=True, type="primary"):
                         try:
-                            supabase.table('usuarios').update({
-                                'senha': str(senha_reset).strip(),
-                                'perfil': perfil_edit
-                            }).eq('usuario', usuario_editar).execute()
+                            supabase.table('usuarios').update({'senha': str(senha_reset).strip(), 'perfil': perfil_edit}).eq('usuario', usuario_editar).execute()
                             st.cache_data.clear()
                             registrar_log_auditoria("EDIÇÃO USUÁRIO", usuario_editar, f"Perfil alterado para '{perfil_edit}'. Motivo: {motivo_u.strip()}")
                             st.success(f"✅ Dados de {usuario_editar} atualizados!")
@@ -759,7 +732,7 @@ def render_modulo_usuarios(df_usuarios):
     exibir_marca_desenvolvedor()
 
 # ==========================================
-# MÓDULO 7: AUDITORIA GERAL (TOTAL / CONSULTA / PRÓPRIAS)
+# MÓDULO 7: AUDITORIA GERAL
 # ==========================================
 def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df_usuarios, df_empregados):
     nivel_aud = obter_permissao("auditoria")
@@ -781,7 +754,6 @@ def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df
         st.subheader("📋 Minhas Movimentações e Solicitações (Operação Procisa)")
 
     lista_eventos = []
-
     if nivel_aud in ["total", "consulta"] and not df_logs.empty:
         for _, r in df_logs.iterrows():
             lista_eventos.append({
@@ -791,7 +763,6 @@ def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df
                 'Usuário / Responsável': str(r.get('analista_responsavel', '')),
                 'Detalhes da Operação': str(r.get('observacoes', ''))
             })
-
     if not df_mov.empty:
         for _, r in df_mov.iterrows():
             lista_eventos.append({
@@ -801,7 +772,6 @@ def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df
                 'Usuário / Responsável': str(r.get('solicitante', '')),
                 'Detalhes da Operação': f"Origem: {r.get('origem', '')} -> Destino: {r.get('destino', '')} | Status: {r.get('status_mov', '')}"
             })
-
     if nivel_aud in ["total", "consulta"] and not df_termos.empty:
         for _, r in df_termos.iterrows():
             lista_eventos.append({
@@ -814,7 +784,6 @@ def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df
 
     df_auditoria = pd.DataFrame(lista_eventos)
     if not df_auditoria.empty:
-        # Operação Procisa visualiza apenas as próprias movimentações/solicitações
         if nivel_aud == "proprias":
             nome_u = str(st.session_state.get('nome_real', '')).strip().upper()
             login_u = str(st.session_state.get('usuario', '')).strip().upper()
@@ -824,14 +793,12 @@ def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df
                 df_auditoria['Detalhes da Operação'].str.upper().str.contains(nome_u, regex=False, na=False)
             )
             df_auditoria = df_auditoria[mask_proprio].copy()
-
         df_auditoria = df_auditoria.sort_values(by='Data / Hora', ascending=False).reset_index(drop=True)
 
     if not df_auditoria.empty:
         col_f1, col_f2 = st.columns(2)
         with col_f1:
-            tipos_unicos = ["Todos"] + sorted(df_auditoria['Tipo de Evento'].unique().tolist())
-            filtro_tipo = st.selectbox("Filtrar por Tipo de Ação:", tipos_unicos)
+            filtro_tipo = st.selectbox("Filtrar por Tipo de Ação:", ["Todos"] + sorted(df_auditoria['Tipo de Evento'].unique().tolist()))
         with col_f2:
             busca_texto = st.text_input("Buscar por Patrimônio, ID FER, Usuário ou Palavra-chave:")
 
@@ -848,7 +815,6 @@ def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df
             df_filtrado = df_filtrado[mask]
 
         st.dataframe(df_filtrado, use_container_width=True, hide_index=True, height=440)
-
         if nivel_aud in ["total", "consulta"]:
             out_aud = io.BytesIO()
             with pd.ExcelWriter(out_aud, engine='openpyxl') as writer:
