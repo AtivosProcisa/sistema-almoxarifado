@@ -237,7 +237,7 @@ def exibir_marca_desenvolvedor():
     )
 
 # ==========================================
-# LEITURA PAGINADA E ENVIO EM LOTES
+# LEITURA PAGINADA E ENVIO EM LOTES (100 REGISTROS POR LOTE)
 # ==========================================
 def _ler_tabela_segura(nome_tabela, colunas_esperadas):
     if not supabase:
@@ -265,7 +265,7 @@ def _ler_tabela_segura(nome_tabela, colunas_esperadas):
     except Exception:
         return pd.DataFrame(columns=colunas_esperadas)
 
-def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=500):
+def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=100):
     if not supabase:
         st.error("Sem conexão com o Supabase.")
         return False
@@ -276,6 +276,18 @@ def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=500):
                 df_envio[col] = "Válido" if col == "status_cadastro" else ""
         df_envio = df_envio[colunas_tabela].fillna("").astype(str)
 
+        # Remove espaços extras e deduplica pela chave primária antes do upsert
+        chave_pk = None
+        for cand in ('patrimonio', 'matricula', 'id_controle', 'codigo_d365'):
+            if cand in df_envio.columns:
+                chave_pk = cand
+                break
+
+        if chave_pk:
+            df_envio[chave_pk] = df_envio[chave_pk].str.strip()
+            df_envio = df_envio[df_envio[chave_pk] != ""]
+            df_envio = df_envio.drop_duplicates(subset=[chave_pk], keep='last')
+
         registros = df_envio.to_dict(orient="records")
         total = len(registros)
         if total == 0:
@@ -284,7 +296,16 @@ def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=500):
         barra = st.progress(0, text=f"Enviando 0 de {total} registros...")
         for i in range(0, total, tamanho_lote):
             lote = registros[i : i + tamanho_lote]
-            supabase.table(nome_tabela).upsert(lote).execute()
+            try:
+                if chave_pk:
+                    supabase.table(nome_tabela).upsert(lote, on_conflict=chave_pk).execute()
+                else:
+                    supabase.table(nome_tabela).upsert(lote).execute()
+            except Exception as err_lote:
+                barra.empty()
+                st.error(f"Erro no lote {i+1} a {min(i+tamanho_lote, total)} ({nome_tabela}): {err_lote}")
+                return False
+
             enviados = min(i + tamanho_lote, total)
             barra.progress(enviados / max(1, total), text=f"Enviando {enviados} de {total} registros...")
 
