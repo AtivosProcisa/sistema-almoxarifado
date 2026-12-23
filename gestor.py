@@ -32,6 +32,7 @@ normalizar_perfil = getattr(nuvem, 'normalizar_perfil', lambda p: p)
 obter_permissao = getattr(nuvem, 'obter_permissao', lambda acao: True)
 PERFIS_OFICIAIS = getattr(nuvem, 'PERFIS_OFICIAIS', ["Supervisor", "Armazenista", "Operação Procisa"])
 
+
 def inicializar_prefs_nuvem():
     if 'prefs_carregadas_nuvem' not in st.session_state:
         prefs = carregar_preferencias_colunas()
@@ -42,17 +43,116 @@ def inicializar_prefs_nuvem():
             st.session_state.saved_cols_fer = prefs.get('fer', [])
         st.session_state.prefs_carregadas_nuvem = True
 
+
 def update_cols_inv():
     st.session_state.saved_cols_inv = st.session_state.ms_inv_key
     salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
+
 
 def update_cols_mov():
     st.session_state.saved_cols_mov = st.session_state.ms_mov_key
     salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
 
+
 def update_cols_trm():
     st.session_state.saved_cols_trm = st.session_state.ms_trm_key
     salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
+
+
+def _inferir_status_sistema_upload(row):
+    """Classifica automaticamente status_sistema quando vier vazio na planilha."""
+    st_atual = limpar_texto_matricula(row.get('status_sistema', ''))
+    if st_atual:
+        return st_atual
+
+    caut_up = limpar_texto_matricula(row.get('cautela', '')).upper()
+    coord_up = limpar_texto_matricula(row.get('coordenacao', '')).upper()
+    cd_up = limpar_texto_matricula(row.get('condicoes_para_uso', '')).upper()
+
+    if 'LAB' in caut_up or 'LAB' in coord_up or 'MANUTEN' in caut_up or 'MANUTEN' in cd_up:
+        return 'Em manutenção'
+    if any(k in cd_up for k in ['INSERV', 'REPROV', 'INAPTO']):
+        return 'Baixado'
+    if not caut_up or any(k in caut_up for k in ['ALMOX', 'ESTOQUE', 'CENTRAL', 'DEPOSITO', 'DEPÓSITO']):
+        return 'Disponível'
+    return 'Em uso'
+
+
+def _preparar_planilha_ativos_upload(df_raw, gerar_chave_sn=True, diferenciar_duplicados=True):
+    """
+    Trata a planilha de equipamentos antes do envio em massa:
+    1. Preenche status_cadastro vazio com 'Válido'.
+    2. Classifica status_sistema vazio pela coluna cautela/coordenação.
+    3. Gera chave automática (SN-<serie>) para linhas sem patrimônio (opcional).
+    4. Diferencia patrimônios duplicados com sufixo -2, -3... (opcional) para não perder itens.
+    """
+    df_up = df_raw.copy()
+    df_up.columns = [normalizar_nome_coluna(c) for c in df_up.columns]
+
+    for col_padrao in ['status_sistema', 'status_cadastro', 'motivo_invalidacao', 'enderecamento_01', 'enderecamento_02', 'numero_serie', 'cautela', 'coordenacao', 'condicoes_para_uso']:
+        if col_padrao not in df_up.columns:
+            df_up[col_padrao] = ''
+
+    # Limpa valores nulos em status_cadastro
+    df_up['status_cadastro'] = df_up['status_cadastro'].apply(
+        lambda v: limpar_texto_matricula(v) if limpar_texto_matricula(v) else 'Válido'
+    )
+
+    # Classifica status_sistema vazio
+    qtd_status_auto = int(df_up['status_sistema'].apply(lambda v: not bool(limpar_texto_matricula(v))).sum())
+    df_up['status_sistema'] = df_up.apply(_inferir_status_sistema_upload, axis=1)
+
+    # Limpa patrimônio e número de série
+    df_up['patrimonio'] = df_up['patrimonio'].apply(limpar_texto_matricula)
+    df_up['numero_serie'] = df_up['numero_serie'].apply(limpar_texto_matricula)
+
+    qtd_sem_pat_gerados = 0
+    if gerar_chave_sn:
+        novos_pats = []
+        for idx, row in df_up.iterrows():
+            p = row['patrimonio']
+            if not p:
+                sn = row['numero_serie']
+                if sn:
+                    p = f"SN-{sn}"
+                else:
+                    p = f"SEM-PAT-{idx + 1:05d}"
+                qtd_sem_pat_gerados += 1
+            novos_pats.append(p)
+        df_up['patrimonio'] = novos_pats
+    else:
+        df_up = df_up[df_up['patrimonio'] != ''].copy()
+
+    qtd_dup_tratados = 0
+    if diferenciar_duplicados:
+        contagem = {}
+        pats_unicos = []
+        for p in df_up['patrimonio'].tolist():
+            if p not in contagem:
+                contagem[p] = 1
+                pats_unicos.append(p)
+            else:
+                contagem[p] += 1
+                novo_p = f"{p}-{contagem[p]}"
+                while novo_p in contagem:
+                    contagem[p] += 1
+                    novo_p = f"{p}-{contagem[p]}"
+                contagem[novo_p] = 1
+                pats_unicos.append(novo_p)
+                qtd_dup_tratados += 1
+        df_up['patrimonio'] = pats_unicos
+    else:
+        antes_dup = len(df_up)
+        df_up = df_up.drop_duplicates(subset=['patrimonio'], keep='last').copy()
+        qtd_dup_tratados = antes_dup - len(df_up)
+
+    stats = {
+        'qtd_sem_pat_gerados': qtd_sem_pat_gerados,
+        'qtd_dup_tratados': qtd_dup_tratados,
+        'qtd_status_auto': qtd_status_auto
+    }
+    return df_up, stats
+
 
 def formatar_badge_alerta_ativo(status_sis, cond_uso, dias_ociosos=0, status_cad="Válido"):
     st_up = str(status_sis).strip().upper()
@@ -75,7 +175,7 @@ def formatar_badge_alerta_ativo(status_sis, cond_uso, dias_ociosos=0, status_cad
         return "⏳ PARADO > 90 DIAS"
     if "INAPTO" in cd_up or "REPROVADO" in cd_up or "INSERV" in cd_up:
         return "🔴 DEFEITO / BLOQUEADO"
-    if st_up == "DISPONÍVEL":
+    if st_up in ["DISPONÍVEL", "DISPONIVEL", ""]:
         return "🟢 DISPONÍVEL"
     elif st_up == "EM USO":
         return "🔵 EM USO / CAUTELA"
@@ -87,8 +187,9 @@ def formatar_badge_alerta_ativo(status_sis, cond_uso, dias_ociosos=0, status_cad
         return "⚪ BAIXADO / DESCARTE"
     return f"⚪ {st_up}"
 
+
 # ==========================================
-# MÓDULO 1: PAINEL OPERACIONAL DE EQUIPAMENTOS
+# MÓDULO: PAINEL OPERACIONAL DE EQUIPAMENTOS
 # ==========================================
 def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregados):
     inicializar_prefs_nuvem()
@@ -185,16 +286,17 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                 else:
                     df_base = df_base[s_al.str.contains(t_up, regex=False, na=False)]
 
-            st_s = df_base['status_sistema'].astype(str).str.upper().str.strip()
+            # Classificação consistente mesmo quando status_sistema vier em branco
+            st_eff = df_base.apply(_inferir_status_sistema_upload, axis=1).astype(str).str.upper().str.strip()
             cd_s = df_base['condicoes_para_uso'].astype(str).str.upper().str.strip()
             dias_oc = df_base['atualizado_em'].apply(lambda d: int(calcular_dias_sem_mov(d)) if str(calcular_dias_sem_mov(d)).isdigit() else 0)
 
-            df_g_disp = df_base[st_s == 'DISPONÍVEL']
-            df_g_uso = df_base[st_s == 'EM USO']
-            df_g_manut = df_base[st_s.str.contains('MANUTEN', na=False) | cd_s.str.contains('REPROV|INAPTO', na=False)]
-            df_g_trans = df_base[st_s.str.contains('TRÂNSITO|TRANSITO', na=False)]
-            df_g_baix = df_base[(st_s.isin(['BAIXADO', 'ROUBADO/FURTADO', 'SEGREGADO PARA DESCARTE'])) | cd_s.str.contains('INSERV', na=False)]
-            df_g_parado = df_base[(dias_oc > 90) & (~st_s.isin(['BAIXADO']))]
+            df_g_disp = df_base[st_eff.isin(['DISPONÍVEL', 'DISPONIVEL'])]
+            df_g_uso = df_base[st_eff == 'EM USO']
+            df_g_manut = df_base[st_eff.str.contains('MANUTEN|LAB', na=False) | cd_s.str.contains('REPROV|INAPTO', na=False)]
+            df_g_trans = df_base[st_eff.str.contains('TRÂNSITO|TRANSITO', na=False)]
+            df_g_baix = df_base[(st_eff.isin(['BAIXADO', 'ROUBADO/FURTADO', 'SEGREGADO PARA DESCARTE'])) | cd_s.str.contains('INSERV', na=False)]
+            df_g_parado = df_base[(dias_oc > 90) & (~st_eff.isin(['BAIXADO']))]
 
             sub_abas_eqp = st.tabs([
                 f"🟢 Disponível ({len(df_g_disp)})",
@@ -215,7 +317,7 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                             0, "Alerta",
                             df_item_e.apply(
                                 lambda r: formatar_badge_alerta_ativo(
-                                    r.get('status_sistema', ''),
+                                    _inferir_status_sistema_upload(r),
                                     r.get('condicoes_para_uso', ''),
                                     calcular_dias_sem_mov(r.get('atualizado_em', '')),
                                     r.get('status_cadastro', 'Válido')
@@ -266,7 +368,7 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                         ed_end1 = st.text_input("Endereçamento 01 (LOCAL)", value=str(reg_antigo.get('enderecamento_01', '')))
                         ed_end2 = st.text_input("Endereçamento 02 (Descri. Local)", value=str(reg_antigo.get('enderecamento_02', '')))
                         op_st = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado", "CADASTRO INVALIDADO"] if is_supervisor else ["Disponível", "Em uso", "Em manutenção", "Em trânsito"]
-                        st_at = str(reg_antigo.get('status_sistema', 'Disponível'))
+                        st_at = str(reg_antigo.get('status_sistema', 'Disponível') or 'Disponível')
                         if st_at not in op_st:
                             op_st.append(st_at)
                         ed_status = st.selectbox("Status no Sistema", op_st, index=op_st.index(st_at))
@@ -487,42 +589,53 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
             col_up1, col_up2 = st.columns(2)
             with col_up1:
                 st.markdown("##### 📦 Planilha de Equipamentos")
+                gerar_sn_opt = st.checkbox("Gerar chave automática (`SN-<série>`) para linhas sem patrimônio", value=True, key="opt_up_sn")
+                dif_dup_opt = st.checkbox("Preservar patrimônios duplicados (diferenciar com `-2`, `-3`...)", value=True, key="opt_up_dup")
                 arquivo_up = st.file_uploader("Arraste o arquivo Excel de EQUIPAMENTOS (.xlsx)", type=["xlsx"])
                 if arquivo_up:
                     try:
-                        df_up = pd.read_excel(arquivo_up)
-                        df_up.columns = [normalizar_nome_coluna(c) for c in df_up.columns]
-                        if 'status_sistema' not in df_up.columns:
-                            df_up['status_sistema'] = 'Disponível'
-                        if 'status_cadastro' not in df_up.columns:
-                            df_up['status_cadastro'] = 'Válido'
-                        if 'motivo_invalidacao' not in df_up.columns:
-                            df_up['motivo_invalidacao'] = ''
-                        if 'enderecamento_01' not in df_up.columns:
-                            df_up['enderecamento_01'] = ''
-                        if 'enderecamento_02' not in df_up.columns:
-                            df_up['enderecamento_02'] = ''
-
-                        if 'patrimonio' not in df_up.columns:
-                            st.error(f"A coluna 'patrimonio' não foi encontrada. Colunas lidas: {list(df_up.columns)}")
+                        df_raw_up = pd.read_excel(arquivo_up)
+                        cols_norm = [normalizar_nome_coluna(c) for c in df_raw_up.columns]
+                        if 'patrimonio' not in cols_norm:
+                            st.error(f"A coluna 'patrimonio' não foi encontrada. Colunas lidas: {cols_norm}")
                         else:
-                            df_up = df_up[df_up['patrimonio'].apply(matricula_valida)].copy()
-                            df_up['patrimonio'] = df_up['patrimonio'].apply(limpar_texto_matricula)
-                            df_up = df_up.drop_duplicates(subset=['patrimonio'], keep='last')
+                            df_up, stats_up = _preparar_planilha_ativos_upload(
+                                df_raw_up,
+                                gerar_chave_sn=gerar_sn_opt,
+                                diferenciar_duplicados=dif_dup_opt
+                            )
 
                             atuais_set = set(df_ativos['patrimonio'].astype(str).str.strip()) if not df_ativos.empty else set()
                             novos_set = set(df_up['patrimonio'])
                             qtd_antes, qtd_novos = len(atuais_set), len(novos_set - atuais_set)
                             qtd_atualizados, qtd_depois = len(novos_set.intersection(atuais_set)), len(atuais_set.union(novos_set))
 
-                            st.caption(f"Antes: **{qtd_antes}** | Novos: **+{qtd_novos}** | Atualizados: **{qtd_atualizados}** | Projeção: **{qtd_depois}**")
-                            st.dataframe(df_up.head(3), use_container_width=True)
+                            st.caption(
+                                f"Linhas na planilha: **{len(df_raw_up)}** | Prontas para subir: **{len(df_up)}** | "
+                                f"Antes: **{qtd_antes}** | Novos: **+{qtd_novos}** | Atualizados: **{qtd_atualizados}** | Projeção: **{qtd_depois}**"
+                            )
+                            detalhes_auto = []
+                            if stats_up['qtd_sem_pat_gerados'] > 0:
+                                detalhes_auto.append(f"🔑 {stats_up['qtd_sem_pat_gerados']} chaves geradas por Nº de Série")
+                            if stats_up['qtd_dup_tratados'] > 0:
+                                acao_dup = "diferenciados" if dif_dup_opt else "unificados"
+                                detalhes_auto.append(f"♻️ {stats_up['qtd_dup_tratados']} patrimônios duplicados {acao_dup}")
+                            if stats_up['qtd_status_auto'] > 0:
+                                detalhes_auto.append(f"⚙️ {stats_up['qtd_status_auto']} status classificados automaticamente pela cautela")
+                            if detalhes_auto:
+                                st.info(" | ".join(detalhes_auto))
+
+                            st.dataframe(df_up[['patrimonio', 'equipamento', 'numero_serie', 'cautela', 'status_sistema', 'status_cadastro']].head(5), use_container_width=True, hide_index=True)
 
                             if st.button("🚀 Confirmar e Subir Equipamentos", type="primary"):
-                                with st.spinner("Enviando equipamentos para o Supabase..."):
+                                with st.spinner("Enviando equipamentos para o Supabase em lotes de 100..."):
                                     expurgar_linhas_nulas_nuvem()
-                                    if salvar_dados_massa('ativos_master', df_up, COLUNAS_ATIVOS):
-                                        registrar_log_auditoria("UPLOAD PLANILHA", arquivo_up.name, f"Arquivo '{arquivo_up.name}' enviado. Novos: +{qtd_novos} | Atualizados: {qtd_atualizados}.")
+                                    if salvar_dados_massa('ativos_master', df_up, COLUNAS_ATIVOS, tamanho_lote=100):
+                                        registrar_log_auditoria(
+                                            "UPLOAD PLANILHA",
+                                            arquivo_up.name,
+                                            f"Arquivo '{arquivo_up.name}' enviado ({len(df_up)} registros). Novos: +{qtd_novos} | Atualizados: {qtd_atualizados}."
+                                        )
                                         st.session_state.resumo_ultima_operacao = {
                                             'titulo': f"Envio da planilha '{arquivo_up.name}' concluído!",
                                             'hora': datetime.now().strftime('%d/%m/%Y %H:%M:%S'),
@@ -553,7 +666,7 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                             if st.button("🚀 Subir Base de Colaboradores", type="primary"):
                                 with st.spinner("Atualizando colaboradores no Supabase..."):
                                     expurgar_linhas_nulas_nuvem()
-                                    if salvar_dados_massa('empregados', df_emp_up, COLUNAS_EMPREGADOS):
+                                    if salvar_dados_massa('empregados', df_emp_up, COLUNAS_EMPREGADOS, tamanho_lote=500):
                                         registrar_log_auditoria("UPLOAD COLABORADORES", arquivo_emp.name, f"Base de {len(df_emp_up)} colaboradores atualizada.")
                                         st.success("✅ Base de colaboradores salva com sucesso na nuvem!")
                                         st.rerun()
@@ -639,8 +752,9 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
 
     exibir_marca_desenvolvedor()
 
+
 # ==========================================
-# MÓDULO 6: GESTÃO DE USUÁRIOS (EXCLUSIVO SUPERVISOR)
+# MÓDULO: GESTÃO DE USUÁRIOS (EXCLUSIVO SUPERVISOR)
 # ==========================================
 def render_modulo_usuarios(df_usuarios):
     if not obter_permissao("gestao_usuarios"):
@@ -731,8 +845,9 @@ def render_modulo_usuarios(df_usuarios):
 
     exibir_marca_desenvolvedor()
 
+
 # ==========================================
-# MÓDULO 7: AUDITORIA GERAL
+# MÓDULO: AUDITORIA GERAL
 # ==========================================
 def render_modulo_auditoria(df_ativos, df_mov, df_termos, df_diverg, df_logs, df_usuarios, df_empregados):
     nivel_aud = obter_permissao("auditoria")
