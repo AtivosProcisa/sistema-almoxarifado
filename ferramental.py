@@ -951,7 +951,7 @@ def render_painel_ferramental(df_fer, df_mov_fer, df_caut_fer, df_manut_fer, df_
 
                 st.dataframe(df_up_f[['id_controle', 'codigo_d365', 'descricao_d365', 'quantidade', 'enderecamento_01', 'enderecamento_02']].head(5), use_container_width=True)
                 if st.button("🚀 Confirmar Importação de Ferramentas", type="primary"):
-                    if salvar_dados_massa('ferramentas_usadas', df_up_f, COLUNAS_FERRAMENTAS):
+                    if salvar_dados_massa('ferramentas_usadas', df_up_f, COLUNAS_FERRAMENTAS, tamanho_lote=100):
                         movs_massa = []
                         stamp_t = datetime.now().strftime('%Y%m%d%H%M%S')
                         hoje_dt = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -972,7 +972,8 @@ def render_painel_ferramental(df_fer, df_mov_fer, df_caut_fer, df_manut_fer, df_
                                 'usuario_registro': st.session_state.get('nome_real', 'Sistema'),
                                 'observacao': "Carga Inicial (Saldo)"
                             })
-                        supabase.table('mov_ferramentas').insert(movs_massa).execute()
+                        for i_m in range(0, len(movs_massa), 200):
+                            supabase.table('mov_ferramentas').insert(movs_massa[i_m : i_m + 200]).execute()
                         st.success("✅ Ferramentas e Endereçamentos importados com sucesso!")
                         st.rerun()
             except Exception as e:
@@ -1464,7 +1465,7 @@ def render_inspecao_movimentacao_fer(df_fer):
     exibir_marca_desenvolvedor()
 
 # ==========================================
-# F3: CONTROLE DE CAUTELA MÚLTIPLA (COM SELETOR ESTILO EXCEL) E REIMPRESSÃO
+# F3: CONTROLE DE CAUTELA MÚLTIPLA (COM SELETOR ESTILO EXCEL, ACESSÓRIOS MANUAIS E REIMPRESSÃO)
 # ==========================================
 def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -1540,7 +1541,11 @@ def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
                     dt_ent = st.date_input("Data da Entrega", datetime.today())
                     dt_prev = st.date_input("Data Prevista de Devolução", datetime.today() + timedelta(days=30))
 
-                obs_caut = st.text_input("Observações da Entrega / Acessórios:")
+                acessorios_termo_fer = st.text_area(
+                    "🎒 Acessórios / Itens Inclusos no Termo (Manual — opcional):",
+                    placeholder="Ex: Maleta rígida, carregador bivolt, 2 baterias, jogo de pontas, chaves extras..."
+                )
+                obs_caut = st.text_input("Observações Gerais da Entrega (Opcional):")
                 gerar_pdf_chk = st.checkbox("Gerar Termo de Responsabilidade Único em PDF (Inclui todas as ferramentas marcadas)", value=True)
 
                 if st.form_submit_button("🚀 Confirmar Cautela Múltipla e Debitar Quantidades", type="primary"):
@@ -1564,6 +1569,10 @@ def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
                             agora_full = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                             stamp_lote = datetime.now().strftime('%Y%m%d%H%M%S')
                             termo_lote_id = f"TRM-FER-{stamp_lote}"
+
+                            acess_texto = acessorios_termo_fer.strip()
+                            obs_texto = obs_caut.strip()
+                            texto_acess_pdf = acess_texto if acess_texto else obs_texto
 
                             prox_num = _maior_num_id_fer(df_fer) + 1
                             updates_existentes = []
@@ -1618,7 +1627,13 @@ def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
                                         'documento_referencia': termo_lote_id
                                     }))
 
-                                obs_final_caut = f"[{termo_lote_id}] Qtd: {qtd_entregar}" + (f" | {obs_caut.strip()}" if obs_caut.strip() else "")
+                                partes_obs = [f"[{termo_lote_id}] Qtd: {qtd_entregar}"]
+                                if acess_texto:
+                                    partes_obs.append(f"Acessórios: {acess_texto}")
+                                if obs_texto:
+                                    partes_obs.append(obs_texto)
+                                obs_final_caut = " | ".join(partes_obs)
+
                                 cautelas_inserir.append({
                                     'id_cautela': id_caut_unico,
                                     'id_fer': id_entregue,
@@ -1650,7 +1665,7 @@ def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
                                     'quantidade': str(qtd_entregar),
                                     'documento': termo_lote_id,
                                     'usuario_registro': st.session_state.get('nome_real', 'Sistema'),
-                                    'observacao': f"Entrega em cautela ({qtd_entregar} un) para {nome_final_c}"
+                                    'observacao': f"Entrega em cautela ({qtd_entregar} un) para {nome_final_c}" + (f" | Acessórios: {acess_texto}" if acess_texto else "")
                                 })
 
                                 lista_fakes_pdf.append({
@@ -1659,7 +1674,7 @@ def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
                                     'numero_serie': reg_f.get('numero_serie', ''),
                                     'patrimonio': f"{id_entregue} (Qtd: {qtd_entregar})",
                                     'condicoes_para_uso': reg_f.get('condicao_fisica', 'USADO - BOM'),
-                                    'acessorios': obs_caut.strip(),
+                                    'acessorios': texto_acess_pdf,
                                     'codigo_d365': reg_f.get('codigo_d365', ''),
                                     'descricao_d365': reg_f.get('descricao_d365') or reg_f.get('descricao_ferramenta', ''),
                                     'coordenacao': coord_final_c,
@@ -1678,308 +1693,4 @@ def render_cautela_ferramentas(df_fer, df_caut_fer, df_empregados):
                             if gerar_pdf_chk and lista_fakes_pdf:
                                 df_fake_ativo = pd.DataFrame(lista_fakes_pdf)
                                 cpf_pdf = (emp_tardio_c or emp_info).get('cpf', '')
-                                rg_pdf = (emp_tardio_c or emp_info).get('rg', '')
-                                caminho = gerar_termo_pdf(
-                                    termo_lote_id, nome_final_c, mat_final_c,
-                                    cpf_pdf, rg_pdf,
-                                    proj_final_c, coord_final_c, df_fake_ativo
-                                )
-                                with open(caminho, "rb") as f_pdf:
-                                    st.session_state.pdf_cautela_fer = {
-                                        'bytes': f_pdf.read(),
-                                        'nome': f"Termo_{termo_lote_id}_{nome_final_c.replace(' ', '_')}.pdf",
-                                        'msg': f"✅ {len(lista_fakes_pdf)} ferramenta(s) entregue(s) para **{nome_final_c}** sob o Termo {termo_lote_id}! Clique abaixo para baixar."
-                                    }
-
-                            st.session_state["sel_excel_ids_cautela_entrega_excel"] = set()
-                            registrar_log_auditoria("CAUTELA MÚLTIPLA", termo_lote_id, f"{len(lista_fakes_pdf)} itens entregues para {nome_final_c}.")
-                            st.cache_data.clear()
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Erro ao processar cautela múltipla: {e}")
-                    elif df_itens_selecionados.empty:
-                        st.error("Marque pelo menos uma ferramenta na tabela acima.")
-                    else:
-                        st.error("Informe o nome do colaborador.")
-
-    with aba_devolucao:
-        cautelas_ativas = df_caut_fer[df_caut_fer['status'] == 'EM CAUTELA'].copy() if not df_caut_fer.empty else pd.DataFrame()
-        if cautelas_ativas.empty:
-            st.success("🎉 Nenhuma ferramenta pendente de devolução no momento.")
-        else:
-            busca_dev = st.text_input("🔍 Filtrar Cautelas Ativas (Colaborador, Matrícula, Cód D365 ou ID FER):", placeholder="Digite para filtrar rapidamente...")
-            if busca_dev.strip():
-                t_dv = busca_dev.strip().lower()
-                cautelas_ativas = cautelas_ativas[cautelas_ativas.astype(str).apply(lambda x: x.str.lower().str.contains(t_dv, na=False)).any(axis=1)]
-
-            st.dataframe(cautelas_ativas[['id_cautela', 'id_fer', 'codigo_d365', 'colaborador', 'matricula', 'projeto', 'data_entrega', 'observacao']], use_container_width=True, hide_index=True, height=220)
-            if not cautelas_ativas.empty:
-                op_dev = cautelas_ativas.apply(lambda r: f"{r['id_cautela']} | {r['id_fer']} (Cód: {r['codigo_d365']}) - {r['colaborador']} | {r['observacao']}", axis=1).tolist()
-                sel_dev = st.selectbox("Selecione a Cautela para Devolução:", op_dev)
-                id_caut_dev = sel_dev.split(" | ")[0]
-                reg_c = cautelas_ativas[cautelas_ativas['id_cautela'] == id_caut_dev].iloc[0].to_dict()
-                id_f_dev = reg_c['id_fer']
-
-                f_dev_match = df_fer[df_fer['id_controle'] == id_f_dev] if not df_fer.empty else pd.DataFrame()
-                qtd_atual_cautela = _parse_int(f_dev_match.iloc[0]['quantidade'], 1) if not f_dev_match.empty else 1
-
-                with st.form("form_dev_cautela"):
-                    cd1, cd2, cd3, cd4 = st.columns(4)
-                    with cd1:
-                        qtd_devolver = st.number_input(f"Qtd Devolvida (Máx: {qtd_atual_cautela})", min_value=1, max_value=qtd_atual_cautela, value=qtd_atual_cautela)
-                    with cd2:
-                        cond_dev = st.selectbox("Condição na Devolução:", LISTA_CONDICAO_FISICA, index=1)
-                    with cd3:
-                        st_pos_dev = st.selectbox("Status Após Devolução:", ["DISPONÍVEL", "EM INSPEÇÃO", "EM MANUTENÇÃO", "BLOQUEADO"], index=0)
-                    with cd4:
-                        loc_pos_dev = st.selectbox("Localização Destino:", LISTA_LOCALIZACOES_FER, index=0 if st_pos_dev == "DISPONÍVEL" else 1)
-
-                    obs_dev = st.text_input("Observação no Recebimento / Avarias:")
-
-                    if st.form_submit_button("📥 Confirmar Devolução e Recompor Saldo", type="primary"):
-                        hoje_d = datetime.now().strftime('%Y-%m-%d')
-                        if not f_dev_match.empty:
-                            id_retorno, _ = _executar_movimentacao_quantidade(
-                                df_fer, id_f_dev, qtd_devolver, st_pos_dev, cond_dev, loc_pos_dev,
-                                "ALMOXARIFADO", novo_mat="", dt_devolucao=hoje_d, obs_extra=obs_dev.strip()
-                            )
-                        else:
-                            id_retorno = id_f_dev
-
-                        if qtd_devolver >= qtd_atual_cautela:
-                            supabase.table('cautelas_ferramentas').update({
-                                'data_efetiva_devolucao': hoje_d,
-                                'condicao_devolucao': cond_dev,
-                                'status': 'DEVOLVIDO',
-                                'observacao': f"{reg_c.get('observacao', '')} | Devolvido total ({qtd_devolver})".strip(" |")
-                            }).eq('id_cautela', id_caut_dev).execute()
-                        else:
-                            restante_caut = qtd_atual_cautela - qtd_devolver
-                            supabase.table('cautelas_ferramentas').update({
-                                'observacao': f"Qtd Restante em Cautela: {restante_caut} (Devolvido parcial: {qtd_devolver} em {hoje_d})"
-                            }).eq('id_cautela', id_caut_dev).execute()
-
-                        supabase.table('mov_ferramentas').insert({
-                            'id_movimento': f"MVF-{datetime.now().strftime('%Y%m%d%H%M%S')}",
-                            'data': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                            'id_fer': id_retorno,
-                            'codigo_d365': reg_c.get('codigo_d365', ''),
-                            'tipo_movimento': 'DEVOLUÇÃO',
-                            'localizacao_origem': 'CAMPO / COLABORADOR',
-                            'localizacao_destino': loc_pos_dev,
-                            'responsavel_origem': reg_c.get('colaborador', ''),
-                            'responsavel_destino': 'ALMOXARIFADO',
-                            'projeto': reg_c.get('projeto', ''),
-                            'quantidade': str(qtd_devolver),
-                            'documento': id_caut_dev,
-                            'usuario_registro': st.session_state.get('nome_real', 'Sistema'),
-                            'observacao': f"Devolução de cautela ({qtd_devolver} un - {cond_dev}). {obs_dev.strip()}"
-                        }).execute()
-
-                        st.cache_data.clear()
-                        st.success(f"✅ {qtd_devolver} unidade(s) devolvida(s) e contabilizada(s) em {loc_pos_dev}!")
-                        st.rerun()
-
-    with aba_reimpressao:
-        st.markdown("###### 🖨️ Central de Reimpressão de Termos de Ferramentas (Geração sob demanda)")
-        if df_caut_fer.empty:
-            st.info("Nenhum termo/cautela emitido até o momento.")
-        else:
-            df_c_reimp = df_caut_fer.copy()
-            def _extrair_grupo_termo(row):
-                obs = str(row.get('observacao', ''))
-                if obs.startswith("[TRM-") and "]" in obs:
-                    return obs.split("]")[0].replace("[", "")
-                return f"{row.get('data_entrega', '')} | {row.get('colaborador', '')} ({row.get('matricula', '')})"
-
-            df_c_reimp['grupo_termo'] = df_c_reimp.apply(_extrair_grupo_termo, axis=1)
-            grupos_unicos = df_c_reimp['grupo_termo'].unique().tolist()
-
-            opcoes_reimp = []
-            mapa_grupos = {}
-            for g in reversed(grupos_unicos):
-                sub = df_c_reimp[df_c_reimp['grupo_termo'] == g]
-                r0 = sub.iloc[0]
-                label = f"📄 {g} — Colaborador: {r0.get('colaborador')} | Mat: {r0.get('matricula')} | Itens: {len(sub)} | Data: {r0.get('data_entrega')}"
-                opcoes_reimp.append(label)
-                mapa_grupos[label] = sub
-
-            sel_termo_reimp = st.selectbox("Selecione o Termo Emitido para Reimprimir:", opcoes_reimp)
-            df_itens_termo = mapa_grupos[sel_termo_reimp]
-            st.dataframe(df_itens_termo[['id_cautela', 'id_fer', 'codigo_d365', 'colaborador', 'projeto', 'data_entrega', 'status', 'observacao']], use_container_width=True, hide_index=True)
-
-            if st.button("🖨️ Reconstruir e Baixar 2ª Via do Termo em PDF", type="primary"):
-                r_base = df_itens_termo.iloc[0].to_dict()
-                mat_r = limpar_texto_matricula(r_base.get('matricula', ''))
-                emp_r = localizar_colaborador_fer(mat_r or r_base.get('colaborador', ''), df_empregados)
-                nome_r = emp_r.get('nome', '') or r_base.get('colaborador', '')
-                mat_final_r = emp_r.get('matricula', '') or mat_r
-
-                lista_pdf_reimp = []
-                for _, row_c in df_itens_termo.iterrows():
-                    id_f_c = row_c['id_fer']
-                    cod_c = str(row_c.get('codigo_d365', '')).strip()
-                    m_fer = df_fer[df_fer['id_controle'] == id_f_c] if not df_fer.empty else pd.DataFrame()
-                    if m_fer.empty and cod_c and not df_fer.empty:
-                        m_fer = df_fer[df_fer['codigo_d365'].astype(str).str.strip() == cod_c]
-
-                    f_info = m_fer.iloc[0].to_dict() if not m_fer.empty else {}
-                    lista_pdf_reimp.append({
-                        'marca': f_info.get('marca', ''),
-                        'modelo': f_info.get('modelo', ''),
-                        'numero_serie': f_info.get('numero_serie', ''),
-                        'patrimonio': id_f_c,
-                        'condicoes_para_uso': row_c.get('condicao_entrega', 'USADO - BOM'),
-                        'acessorios': str(row_c.get('observacao', '')),
-                        'codigo_d365': cod_c,
-                        'descricao_d365': f_info.get('descricao_d365') or f_info.get('descricao_ferramenta', ''),
-                        'coordenacao': r_base.get('coordenacao', ''),
-                        'nf_procisa': r_base.get('grupo_termo', '')
-                    })
-
-                df_fake_reimp = pd.DataFrame(lista_pdf_reimp)
-                caminho_2via = gerar_termo_pdf(
-                    r_base.get('id_cautela', ''),
-                    nome_r,
-                    mat_final_r,
-                    emp_r.get('cpf', ''),
-                    emp_r.get('rg', ''),
-                    r_base.get('projeto', '') or emp_r.get('projeto', ''),
-                    r_base.get('coordenacao', '') or emp_r.get('unidade', ''),
-                    df_fake_reimp
-                )
-                with open(caminho_2via, "rb") as f_pdf:
-                    st.session_state.pdf_cautela_fer = {
-                        'bytes': f_pdf.read(),
-                        'nome': f"2Via_Termo_{nome_r.replace(' ', '_')}.pdf",
-                        'msg': "✅ 2ª Via do Termo gerada dinamicamente! Clique abaixo para fazer o download."
-                    }
-                st.rerun()
-
-    with aba_hist_caut:
-        st.dataframe(df_caut_fer, use_container_width=True, hide_index=True, height=420)
-
-    exibir_marca_desenvolvedor()
-
-# ==========================================
-# F4: MANUTENÇÃO, OBSOLESCÊNCIA E DESCARTE
-# ==========================================
-def render_manutencao_baixa_fer(df_fer, df_manut_fer, df_baixa_fer):
-    st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
-    st.subheader("🔧 Oficina / Manutenção & Controle de Obsolescência e Descarte")
-
-    aba_manut, aba_baixa = st.tabs([
-        "🟠 Histórico e Retorno de Manutenção",
-        "⚪ Obsolescência, Laudo e Descarte"
-    ])
-
-    with aba_manut:
-        st.markdown("###### Filtre e marque a ferramenta em manutenção:")
-        df_sel_m = render_seletor_excel_ferramentas(df_fer, "manut_fer_sel", multiplo=False, altura=190)
-        if not df_sel_m.empty:
-            rm = df_sel_m.iloc[0].to_dict()
-            id_f_m = rm['id_controle']
-            qtd_m_atual = _parse_int(rm.get('quantidade_manutencoes', '0'), 0)
-            with st.form("form_reg_manut"):
-                m1, m2, m3 = st.columns(3)
-                with m1:
-                    dt_envio = st.date_input("Data de Envio", datetime.today())
-                    defeito_inf = st.text_input("Defeito Informado *")
-                    fornecedor = st.text_input("Fornecedor / Oficina *")
-                with m2:
-                    num_os = st.text_input("Número da OS")
-                    val_manut = st.number_input("Valor (R$)", min_value=0.0, step=10.0, value=0.0)
-                    dt_ret = st.date_input("Data de Retorno", datetime.today())
-                with m3:
-                    resultado_m = st.selectbox("Resultado", ["REPARADO COM SUCESSO", "CALIBRADO / REVISADO", "AGUARDANDO PEÇA", "SEM CONSERTO / INVIÁVEL"])
-                    cond_apos = st.selectbox("Condição Após", LISTA_CONDICAO_FISICA, index=1)
-                    liberado = st.radio("Liberado?", ["Sim", "Não"], horizontal=True)
-
-                if st.form_submit_button("💾 Registrar Manutenção", type="primary"):
-                    if defeito_inf.strip():
-                        id_mn = f"MNT-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-                        if liberado == "Sim" and cond_apos in ["NOVO", "USADO - BOM", "USADO - REGULAR"]:
-                            novo_st_op, nova_loc = "DISPONÍVEL", "USADO-DISP"
-                        elif resultado_m == "SEM CONSERTO / INVIÁVEL":
-                            novo_st_op, nova_loc = "AGUARDANDO DECISÃO", "USADO-SEGREGADO"
-                        else:
-                            novo_st_op, nova_loc = "EM INSPEÇÃO", "USADO-INSPECAO"
-
-                        reg_mnt = {
-                            'id_manut': id_mn, 'id_fer': id_f_m, 'data_envio': dt_envio.strftime('%Y-%m-%d'),
-                            'defeito_informado': defeito_inf.strip(), 'fornecedor_oficina': fornecedor.strip(),
-                            'numero_os': num_os.strip(), 'valor_manutencao': f"{val_manut:.2f}",
-                            'data_retorno': dt_ret.strftime('%Y-%m-%d'), 'resultado': resultado_m,
-                            'condicao_apos_manutencao': cond_apos, 'liberado_utilizacao': liberado, 'observacoes': ""
-                        }
-                        supabase.table('manutencao_ferramentas').insert(reg_mnt).execute()
-                        supabase.table('ferramentas_usadas').update({
-                            'condicao_fisica': cond_apos, 'status_operacional': novo_st_op, 'localizacao': nova_loc,
-                            'quantidade_manutencoes': str(qtd_m_atual + 1), 'ultima_movimentacao': dt_ret.strftime('%Y-%m-%d'), 'dias_sem_movimentacao': '0'
-                        }).eq('id_controle', id_f_m).execute()
-                        st.cache_data.clear()
-                        st.success("✅ Manutenção registrada!")
-                        st.rerun()
-
-        st.dataframe(df_manut_fer, use_container_width=True, hide_index=True, height=300)
-
-    with aba_baixa:
-        st.dataframe(df_baixa_fer, use_container_width=True, hide_index=True, height=400)
-
-    exibir_marca_desenvolvedor()
-
-# ==========================================
-# F5: DIVERGÊNCIA D365 X CONTROLE OPERACIONAL
-# ==========================================
-def render_conciliacao_d365_fer(df_fer, df_conc_d365):
-    st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
-    st.subheader("⚖️ Divergência: Saldo D365 x Saldo Operacional de Usados")
-    saldos_op_map, desc_map = {}, {}
-    if not df_fer.empty:
-        df_validos = df_fer[~df_fer['status_operacional'].isin(['BAIXADO'])].copy()
-        for _, r in df_validos.iterrows():
-            cod = str(r.get('codigo_d365', '')).strip()
-            if cod:
-                q = _parse_int(r.get('quantidade', '1'), 1)
-                saldos_op_map[cod] = saldos_op_map.get(cod, 0) + q
-                if cod not in desc_map:
-                    desc_map[cod] = r.get('descricao_d365') or r.get('descricao_ferramenta', '')
-
-    with st.expander("➕ Informar / Atualizar Saldo Oficial do D365 para Comparação", expanded=False):
-        with st.form("form_conc_d365"):
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                cod_sel = st.selectbox("Selecionar Código D365:", [""] + sorted(list(saldos_op_map.keys())))
-                cod_final = st.text_input("Ou Digite o Código D365:").strip() or cod_sel
-            with c2:
-                desc_d365_in = st.text_input("Descrição D365:", value=desc_map.get(cod_final, ''))
-                saldo_erp = st.number_input("Saldo Oficial D365:", min_value=0, value=0, step=1)
-            with c3:
-                situacao_c = st.selectbox("Situação:", ["Conferido", "Aguardando Regularização"])
-
-            if st.form_submit_button("⚖️ Calcular Diferença", type="primary"):
-                if cod_final:
-                    s_op = saldos_op_map.get(cod_final, 0)
-                    dif = s_op - int(saldo_erp)
-                    reg_c = {
-                        'codigo_d365': cod_final, 'descricao_d365': desc_d365_in.strip(), 'saldo_d365': str(saldo_erp),
-                        'saldo_operacional_usados': str(s_op), 'diferenca': f"{dif:+d}", 'situacao': situacao_c,
-                        'atualizado_em': datetime.now().strftime('%Y-%m-%d %H:%M')
-                    }
-                    supabase.table('conciliacao_d365_fer').upsert([reg_c]).execute()
-                    st.cache_data.clear()
-                    st.success("✅ Comparativo atualizado!")
-                    st.rerun()
-
-    if not df_conc_d365.empty:
-        df_view_c = df_conc_d365.copy()
-        for idx, row in df_view_c.iterrows():
-            c_cod = str(row['codigo_d365']).strip()
-            if c_cod in saldos_op_map:
-                s_op_atual = saldos_op_map[c_cod]
-                s_d365_atual = _parse_int(row['saldo_d365'], 0)
-                df_view_c.at[idx, 'saldo_operacional_usados'] = str(s_op_atual)
-                df_view_c.at[idx, 'diferenca'] = f"{s_op_atual - s_d365_atual:+d}"
-        st.dataframe(df_view_c, use_container_width=True, hide_index=True, height=400)
-
-    exibir_marca_desenvolvedor()
+                                rg_p
