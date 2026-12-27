@@ -59,6 +59,21 @@ def update_cols_trm():
     salvar_preferencias_colunas(st.session_state.saved_cols_inv, st.session_state.saved_cols_mov, st.session_state.saved_cols_trm, st.session_state.get('saved_cols_fer'))
 
 
+def _validar_senha_usuario_logado(senha_informada):
+    """Confirma a senha informada contra a tabela 'usuarios' para o usuário atualmente logado."""
+    login_atual = str(st.session_state.get('usuario', '') or '').strip()
+    if not login_atual or not str(senha_informada or '').strip():
+        return False
+    try:
+        resp = supabase.table('usuarios').select('senha').eq('usuario', login_atual).execute()
+        dados = resp.data or []
+        if not dados:
+            return False
+        return str(dados[0].get('senha', '')).strip() == str(senha_informada).strip()
+    except Exception:
+        return False
+
+
 def _inferir_status_sistema_upload(row):
     """Classifica automaticamente status_sistema quando vier vazio na planilha."""
     st_atual = limpar_texto_matricula(row.get('status_sistema', ''))
@@ -93,16 +108,13 @@ def _preparar_planilha_ativos_upload(df_raw, gerar_chave_sn=True, diferenciar_du
         if col_padrao not in df_up.columns:
             df_up[col_padrao] = ''
 
-    # Limpa valores nulos em status_cadastro
     df_up['status_cadastro'] = df_up['status_cadastro'].apply(
         lambda v: limpar_texto_matricula(v) if limpar_texto_matricula(v) else 'Válido'
     )
 
-    # Classifica status_sistema vazio
     qtd_status_auto = int(df_up['status_sistema'].apply(lambda v: not bool(limpar_texto_matricula(v))).sum())
     df_up['status_sistema'] = df_up.apply(_inferir_status_sistema_upload, axis=1)
 
-    # Limpa patrimônio e número de série
     df_up['patrimonio'] = df_up['patrimonio'].apply(limpar_texto_matricula)
     df_up['numero_serie'] = df_up['numero_serie'].apply(limpar_texto_matricula)
 
@@ -259,7 +271,6 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                 if c_at not in df_base.columns:
                     df_base[c_at] = "Válido" if c_at == "status_cadastro" else ""
 
-            # Exclui cadastros invalidados das abas operacionais
             df_base = df_base[~df_base.apply(is_cadastro_invalidado, axis=1)].copy()
 
             if f_coord != "Todas Coord.":
@@ -286,7 +297,6 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                 else:
                     df_base = df_base[s_al.str.contains(t_up, regex=False, na=False)]
 
-            # Classificação consistente mesmo quando status_sistema vier em branco
             st_eff = df_base.apply(_inferir_status_sistema_upload, axis=1).astype(str).str.upper().str.strip()
             cd_s = df_base['condicoes_para_uso'].astype(str).str.upper().str.strip()
             dias_oc = df_base['atualizado_em'].apply(lambda d: int(calcular_dias_sem_mov(d)) if str(calcular_dias_sem_mov(d)).isdigit() else 0)
@@ -727,6 +737,77 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Erro ao invalidar cadastro: {e}")
+
+                # --- ZONA DE PERIGO: EXCLUSÃO DEFINITIVA EM MASSA COM CONFIRMAÇÃO E SENHA ---
+                st.divider()
+                df_invs_existentes = df_ativos[df_ativos.apply(is_cadastro_invalidado, axis=1)]
+                qtd_invs_tot = len(df_invs_existentes)
+                qtd_base_tot = len(df_ativos)
+
+                with st.expander("💣 Zona de Perigo — Exclusão Definitiva em Massa (Requer Confirmação e Senha)", expanded=False):
+                    st.error("⚠️ **Atenção:** Esta ação exclui permanentemente os registros selecionados do banco de dados (Supabase) e **não pode ser desfeita**.")
+
+                    escopo_exc = st.radio(
+                        "Escolha o que deseja excluir definitivamente:",
+                        [
+                            f"🗑️ Excluir TODOS os Cadastros Invalidados ({qtd_invs_tot} registro(s))",
+                            f"🔥 Excluir TUDO da Base de Equipamentos ({qtd_base_tot} registro(s) — Zerar base)"
+                        ],
+                        key="radio_escopo_exc_tudo"
+                    )
+
+                    with st.form("form_exclusao_total_ativos"):
+                        motivo_exc_tudo = st.text_input("Motivo da Exclusão Definitiva (Obrigatório para Auditoria) *:")
+                        senha_exc_tudo = st.text_input(
+                            f"🔐 Digite sua senha de acesso ({st.session_state.get('usuario', '')}) para autorizar *:",
+                            type="password"
+                        )
+                        conf_exc_tudo = st.checkbox(
+                            "⚠️ Confirmo que desejo excluir definitivamente os registros selecionados e estou ciente de que esta ação é irreversível."
+                        )
+
+                        if st.form_submit_button("💣 Confirmar Exclusão Definitiva", type="primary"):
+                            if not conf_exc_tudo:
+                                st.error("⛔ Marque a caixa de confirmação para prosseguir.")
+                            elif not motivo_exc_tudo.strip():
+                                st.error("⛔ Informe o motivo da exclusão para registro na auditoria.")
+                            elif not _validar_senha_usuario_logado(senha_exc_tudo):
+                                st.error("⛔ Senha incorreta! A exclusão foi bloqueada.")
+                            else:
+                                eh_tudo = escopo_exc.startswith("🔥")
+                                pats_alvo_del = (
+                                    df_ativos['patrimonio'].astype(str).tolist()
+                                    if eh_tudo
+                                    else df_invs_existentes['patrimonio'].astype(str).tolist()
+                                )
+                                if not pats_alvo_del:
+                                    st.warning("Não há registros correspondentes para excluir.")
+                                else:
+                                    try:
+                                        total_del = len(pats_alvo_del)
+                                        barra_del = st.progress(0, text=f"Excluindo 0 de {total_del} registros...")
+                                        for i in range(0, total_del, 100):
+                                            lote_del = pats_alvo_del[i : i + 100]
+                                            supabase.table('ativos_master').delete().in_('patrimonio', lote_del).execute()
+                                            feitos = min(i + 100, total_del)
+                                            barra_del.progress(feitos / max(1, total_del), text=f"Excluindo {feitos} de {total_del} registros...")
+
+                                        if eh_tudo:
+                                            # Limpeza residual de eventuais linhas com patrimônio nulo/vazio
+                                            expurgar_linhas_nulas_nuvem()
+
+                                        barra_del.empty()
+                                        tipo_log_del = "EXCLUSÃO TOTAL BASE EQUIPAMENTOS" if eh_tudo else "EXCLUSÃO TOTAL CADASTROS INVALIDADOS"
+                                        registrar_log_auditoria(
+                                            tipo_log_del,
+                                            f"{total_del} registros",
+                                            f"Exclusão definitiva autorizada com senha por {st.session_state.get('nome_real', '')}. Motivo: {motivo_exc_tudo.strip()}"
+                                        )
+                                        st.cache_data.clear()
+                                        st.success(f"✅ {total_del} registro(s) excluído(s) definitivamente com sucesso!")
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"Erro ao executar exclusão em massa: {e}")
             else:
                 st.info("Base de ativos vazia.")
 
