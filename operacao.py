@@ -12,10 +12,12 @@ exibir_marca_desenvolvedor = nuvem.exibir_marca_desenvolvedor
 is_cadastro_invalidado = getattr(nuvem, 'is_cadastro_invalidado', lambda r: False)
 gerar_termo_pdf = pdf_termo.gerar_termo_pdf
 
+
 def _filtrar_ativos_validos(df_ativos):
     if df_ativos is None or df_ativos.empty:
         return pd.DataFrame()
     return df_ativos[~df_ativos.apply(is_cadastro_invalidado, axis=1)].copy()
+
 
 def localizar_colaborador(termo, df_empregados):
     if df_empregados is None or df_empregados.empty or not termo:
@@ -38,6 +40,7 @@ def localizar_colaborador(termo, df_empregados):
             return m3.iloc[0].fillna("").to_dict()
     return {}
 
+
 def _resolver_dados_termo_colaborador(resp_raw, mat_raw, unid_raw, proj_raw, df_empregados):
     r_txt = str(resp_raw or "").strip()
     m_txt = limpar_texto_matricula(mat_raw)
@@ -51,6 +54,7 @@ def _resolver_dados_termo_colaborador(resp_raw, mat_raw, unid_raw, proj_raw, df_
     unid_final = emp.get('unidade', '').strip() or str(unid_raw or "").strip()
     proj_final = emp.get('projeto', '').strip() or str(proj_raw or "").strip()
     return nome_final, mat_final, cpf_final, rg_final, proj_final, unid_final
+
 
 def render_seletor_excel_equipamentos(df_fonte, chave_unica, multiplo=True, altura=230):
     state_sel = f"sel_excel_pats_{chave_unica}"
@@ -142,16 +146,20 @@ def render_seletor_excel_equipamentos(df_fonte, chave_unica, multiplo=True, altu
         st.caption(f"✅ **{len(df_sel_final)} equipamento(s) marcado(s):** {resumo_sel}")
     return df_sel_final
 
-def _montar_df_pdf_equipamentos(df_ativos_selecionados, coord_padrao="", nf_padrao=""):
+
+def _montar_df_pdf_equipamentos(df_ativos_selecionados, coord_padrao="", nf_padrao="", acessorios_manual=""):
+    acess_man = str(acessorios_manual or "").strip()
     linhas_pdf = []
     for _, r in df_ativos_selecionados.iterrows():
         pat = str(r.get('patrimonio', '')).strip()
         cod_item = str(r.get('item', '')).strip()
+        acess_cad = str(r.get('acessorios', '')).strip()
+        acess_final = acess_man if acess_man else acess_cad
         linhas_pdf.append({
             'marca': str(r.get('marca', '')).strip(), 'modelo': str(r.get('modelo', '')).strip(),
             'numero_serie': str(r.get('numero_serie', '')).strip(), 'patrimonio': pat,
             'condicoes_para_uso': str(r.get('condicoes_para_uso', 'APTO')).strip() or "APTO",
-            'acessorios': str(r.get('acessorios', '')).strip(),
+            'acessorios': acess_final,
             'codigo_d365': cod_item if cod_item else pat,
             'descricao_d365': str(r.get('equipamento', '')).strip(),
             'coordenacao': str(r.get('coordenacao', coord_padrao)).strip() or coord_padrao,
@@ -159,8 +167,9 @@ def _montar_df_pdf_equipamentos(df_ativos_selecionados, coord_padrao="", nf_padr
         })
     return pd.DataFrame(linhas_pdf)
 
+
 # ==========================================
-# MÓDULO 2: SOLICITAÇÃO DE MOVIMENTAÇÃO
+# MÓDULO: SOLICITAÇÃO DE MOVIMENTAÇÃO
 # ==========================================
 def render_modulo_solicitacao(df_ativos, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -276,8 +285,9 @@ def render_modulo_solicitacao(df_ativos, df_empregados):
                     st.error("O campo 'Nome do Responsável / Destino' é obrigatório.")
     exibir_marca_desenvolvedor()
 
+
 # ==========================================
-# MÓDULO 3: CENTRAL DE VALIDAÇÕES (COM OPÇÃO DE GERAR TERMO SIM/NÃO)
+# MÓDULO: CENTRAL DE VALIDAÇÕES
 # ==========================================
 def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -329,7 +339,6 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
         if not df_lote_atual.empty:
             mov_ref = df_lote_atual.iloc[0].to_dict()
             tipo_m = str(mov_ref.get('tipo_mov', ''))
-            pats_lote = df_lote_atual['patrimonio'].astype(str).tolist()
             nome_res, mat_res, _, _, _, _ = _resolver_dados_termo_colaborador(
                 mov_ref.get('destino', ''), mov_ref.get('matricula_solicitante', ''),
                 mov_ref.get('coordenacao', ''), mov_ref.get('projeto', ''), df_empregados
@@ -411,8 +420,9 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
                     st.rerun()
     exibir_marca_desenvolvedor()
 
+
 # ==========================================
-# MÓDULO 4: GESTÃO DE TERMOS E DIVERGÊNCIAS
+# MÓDULO: GESTÃO DE TERMOS E DIVERGÊNCIAS (COM CAMPO MANUAL DE ACESSÓRIOS)
 # ==========================================
 def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -436,21 +446,39 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
             termos_pendentes['grupo_imp'] = termos_pendentes.apply(lambda r: f"{'-'.join(str(r.get('id_termo','')).split('-')[:2])} | {r.get('responsavel','')} (Mat: {r.get('matricula','')})", axis=1)
             st.dataframe(termos_pendentes[['id_termo', 'patrimonio', 'responsavel', 'matricula', 'unidade', 'data_emissao']], use_container_width=True, hide_index=True)
             grupo_sel = st.selectbox("Selecione o Lote da Fila:", termos_pendentes['grupo_imp'].unique().tolist())
+
+            df_sub = termos_pendentes[termos_pendentes['grupo_imp'] == grupo_sel]
+            pats_fila = df_sub['patrimonio'].astype(str).tolist()
+            ativos_match_prev = df_ativos[df_ativos['patrimonio'].astype(str).isin(pats_fila)]
+            acess_sug_fila = " | ".join(sorted({str(v).strip() for v in ativos_match_prev['acessorios'].tolist() if str(v).strip()})) if (not ativos_match_prev.empty and 'acessorios' in ativos_match_prev.columns) else ""
+
+            acessorios_manual_fila = st.text_area(
+                "🎒 Acessórios / Itens Inclusos no Termo (Manual — opcional):",
+                value=acess_sug_fila,
+                placeholder="Ex: Maleta rígida, carregador bivolt, 2 baterias, cabo de energia, pontas de prova...",
+                key=f"acess_fila_{grupo_sel}"
+            )
+            salvar_acess_fila = st.checkbox("Salvar estes acessórios também no cadastro do(s) equipamento(s)", value=False, key=f"chk_acess_fila_{grupo_sel}")
+
             if st.button("🖨️ Gerar PDF Único e Ativar", type="primary"):
-                df_sub = termos_pendentes[termos_pendentes['grupo_imp'] == grupo_sel]
                 t_info = df_sub.iloc[0]
-                pats_fila = df_sub['patrimonio'].astype(str).tolist()
-                ativos_match = df_ativos[df_ativos['patrimonio'].astype(str).isin(pats_fila)]
-                if not ativos_match.empty:
+                if not ativos_match_prev.empty:
                     resp_nome, mat_ok, resp_cpf, resp_rg, resp_proj, resp_unid = _resolver_dados_termo_colaborador(
-                        t_info.get('responsavel', ''), t_info.get('matricula', ''), t_info.get('unidade', ''), ativos_match.iloc[0].get('projeto', ''), df_empregados
+                        t_info.get('responsavel', ''), t_info.get('matricula', ''), t_info.get('unidade', ''), ativos_match_prev.iloc[0].get('projeto', ''), df_empregados
                     )
-                    caminho_pdf = gerar_termo_pdf(pats_fila[0], resp_nome, mat_ok, resp_cpf, resp_rg, resp_proj, resp_unid, _montar_df_pdf_equipamentos(ativos_match, resp_unid, str(t_info['id_termo'])))
+                    if salvar_acess_fila and acessorios_manual_fila.strip():
+                        for p_ac in pats_fila:
+                            supabase.table('ativos_master').update({'acessorios': acessorios_manual_fila.strip()}).eq('patrimonio', p_ac).execute()
+
+                    caminho_pdf = gerar_termo_pdf(
+                        pats_fila[0], resp_nome, mat_ok, resp_cpf, resp_rg, resp_proj, resp_unid,
+                        _montar_df_pdf_equipamentos(ativos_match_prev, resp_unid, str(t_info['id_termo']), acessorios_manual=acessorios_manual_fila)
+                    )
                     with open(caminho_pdf, "rb") as f: PDFbyte = f.read()
                     for id_t_up in df_sub['id_termo'].tolist():
                         supabase.table('termos').update({'status_termo': 'Ativo', 'responsavel': resp_nome, 'matricula': mat_ok, 'unidade': resp_unid}).eq('id_termo', id_t_up).execute()
                     st.cache_data.clear()
-                    registrar_log_auditoria("IMPRESSÃO TERMO FILA", f"{len(pats_fila)} ativos", f"Termo impresso para {resp_nome}.")
+                    registrar_log_auditoria("IMPRESSÃO TERMO FILA", f"{len(pats_fila)} ativos", f"Termo impresso para {resp_nome}. Acessórios: {acessorios_manual_fila.strip() or 'Padrão cadastro'}")
                     st.session_state.pdf_termo_pronto = {'bytes': PDFbyte, 'nome_arquivo': f"Termo_PROCISA_{resp_nome.replace(' ', '_')}.pdf", 'msg': f"✅ Termo gerado para **{resp_nome}**!"}
                     st.rerun()
         else:
@@ -463,15 +491,28 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
             sel_2via = st.selectbox("Selecione o Termo para 2ª Via:", list(reversed(df_t_reimp['grupo_reimp'].unique().tolist())))
             df_itens_2via = df_t_reimp[df_t_reimp['grupo_reimp'] == sel_2via]
             st.dataframe(df_itens_2via[['id_termo', 'patrimonio', 'responsavel', 'matricula', 'unidade', 'data_emissao', 'status_termo']], use_container_width=True, hide_index=True)
+
+            pats_2 = df_itens_2via['patrimonio'].astype(str).tolist()
+            ativos_match_2 = df_ativos[df_ativos['patrimonio'].astype(str).isin(pats_2)]
+            acess_sug_2 = " | ".join(sorted({str(v).strip() for v in ativos_match_2['acessorios'].tolist() if str(v).strip()})) if (not ativos_match_2.empty and 'acessorios' in ativos_match_2.columns) else ""
+
+            acessorios_manual_2via = st.text_area(
+                "🎒 Acessórios / Itens Inclusos na 2ª Via (Manual — opcional):",
+                value=acess_sug_2,
+                placeholder="Informe ou edite os acessórios que devem constar na 2ª via do termo...",
+                key=f"acess_2via_{sel_2via}"
+            )
+
             if st.button("🖨️ Baixar 2ª Via em PDF", type="primary"):
                 t_info = df_itens_2via.iloc[0]
-                pats_2 = df_itens_2via['patrimonio'].astype(str).tolist()
-                ativos_match = df_ativos[df_ativos['patrimonio'].astype(str).isin(pats_2)]
-                if not ativos_match.empty:
+                if not ativos_match_2.empty:
                     resp_nome, mat_ok, resp_cpf, resp_rg, resp_proj, resp_unid = _resolver_dados_termo_colaborador(
-                        t_info.get('responsavel', ''), t_info.get('matricula', ''), t_info.get('unidade', ''), ativos_match.iloc[0].get('projeto', ''), df_empregados
+                        t_info.get('responsavel', ''), t_info.get('matricula', ''), t_info.get('unidade', ''), ativos_match_2.iloc[0].get('projeto', ''), df_empregados
                     )
-                    caminho_pdf = gerar_termo_pdf(pats_2[0], resp_nome, mat_ok, resp_cpf, resp_rg, resp_proj, resp_unid, _montar_df_pdf_equipamentos(ativos_match, resp_unid, str(t_info['id_termo'])))
+                    caminho_pdf = gerar_termo_pdf(
+                        pats_2[0], resp_nome, mat_ok, resp_cpf, resp_rg, resp_proj, resp_unid,
+                        _montar_df_pdf_equipamentos(ativos_match_2, resp_unid, str(t_info['id_termo']), acessorios_manual=acessorios_manual_2via)
+                    )
                     with open(caminho_pdf, "rb") as f: PDFbyte = f.read()
                     st.session_state.pdf_termo_pronto = {'bytes': PDFbyte, 'nome_arquivo': f"2Via_Termo_{resp_nome.replace(' ', '_')}.pdf", 'msg': f"✅ 2ª Via gerada para **{resp_nome}**!"}
                     st.rerun()
@@ -485,6 +526,8 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
             matricula_busca = st.text_input("2️⃣ Matrícula (ou Nome) do Colaborador:")
             emp_dict = localizar_colaborador(matricula_busca, df_empregados)
             suf_trm = emp_dict.get('matricula', limpar_texto_matricula(matricula_busca))
+            acess_sug_av = " | ".join(sorted({str(v).strip() for v in ativos_info_t['acessorios'].tolist() if str(v).strip()})) if (not ativos_info_t.empty and 'acessorios' in ativos_info_t.columns) else ""
+
             with st.form("form_termo_avulso_multi"):
                 colA, colB = st.columns(2)
                 with colA:
@@ -495,25 +538,40 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
                     matricula_termo = st.text_input("Matrícula *", value=suf_trm, key=f"trm_mat_{suf_trm}")
                     unidade_termo = st.text_input("Unidade / Área", value=emp_dict.get('unidade', ''), key=f"trm_uni_{suf_trm}")
                     projeto_termo = st.text_input("Projeto", value=emp_dict.get('projeto', ''), key=f"trm_prj_{suf_trm}")
+
+                acessorios_termo_av = st.text_area(
+                    "🎒 Acessórios / Itens Inclusos no Termo (Manual — opcional):",
+                    value=acess_sug_av,
+                    placeholder="Ex: Maleta, carregador, 2 baterias, cabo de alimentação, pontas de prova..."
+                )
+                salvar_acess_av = st.checkbox("Salvar estes acessórios também no cadastro do(s) equipamento(s)", value=False)
                 gerar_pdf_av = st.radio("📄 Gerar arquivo PDF do Termo agora?", ["Sim", "Não"], horizontal=True, index=0)
                 submit_termo = st.form_submit_button("💾 Confirmar Registro / Termo", type="primary")
+
             if submit_termo and not ativos_info_t.empty:
                 resp_nome, mat_salvar, cpf_f, rg_f, proj_f, unid_f = _resolver_dados_termo_colaborador(responsavel_termo, matricula_termo or matricula_busca, unidade_termo, projeto_termo, df_empregados)
                 if resp_nome:
                     pats_t = ativos_info_t['patrimonio'].astype(str).tolist()
                     stamp_av = datetime.now().strftime('%Y%m%d%H%M%S')
+                    if salvar_acess_av and acessorios_termo_av.strip():
+                        for p_ac in pats_t:
+                            supabase.table('ativos_master').update({'acessorios': acessorios_termo_av.strip()}).eq('patrimonio', p_ac).execute()
+
                     supabase.table('termos').insert([{
                         'id_termo': f"TRM-{stamp_av}-{i:02d}", 'patrimonio': p, 'responsavel': resp_nome,
                         'matricula': mat_salvar, 'unidade': unid_f, 'data_emissao': datetime.now().strftime('%Y-%m-%d'),
                         'data_baixa': '', 'status_termo': 'Ativo'
                     } for i, p in enumerate(pats_t, start=1)]).execute()
                     if gerar_pdf_av == "Sim":
-                        caminho_pdf = gerar_termo_pdf(pats_t[0], resp_nome, mat_salvar, cpf_termo.strip() or cpf_f, rg_termo.strip() or rg_f, proj_f, unid_f, _montar_df_pdf_equipamentos(ativos_info_t, unid_f, f"TRM-{stamp_av}"))
+                        caminho_pdf = gerar_termo_pdf(
+                            pats_t[0], resp_nome, mat_salvar, cpf_termo.strip() or cpf_f, rg_termo.strip() or rg_f, proj_f, unid_f,
+                            _montar_df_pdf_equipamentos(ativos_info_t, unid_f, f"TRM-{stamp_av}", acessorios_manual=acessorios_termo_av)
+                        )
                         with open(caminho_pdf, "rb") as f: PDFbyte = f.read()
                         st.session_state.pdf_termo_pronto = {'bytes': PDFbyte, 'nome_arquivo': f"Termo_PROCISA_{resp_nome.replace(' ', '_')}.pdf", 'msg': f"✅ Termo emitido para **{resp_nome}**!"}
                     st.session_state["sel_excel_pats_termo_avulso_eqp"] = set()
                     st.cache_data.clear()
-                    registrar_log_auditoria("EMISSÃO DE TERMO (AVULSO)", f"{len(pats_t)} ativos", f"Resp: {resp_nome} | PDF: {gerar_pdf_av}")
+                    registrar_log_auditoria("EMISSÃO DE TERMO (AVULSO)", f"{len(pats_t)} ativos", f"Resp: {resp_nome} | PDF: {gerar_pdf_av} | Acessórios: {acessorios_termo_av.strip() or 'Padrão'}")
                     st.rerun()
         else:
             df_bx_sel = render_seletor_excel_equipamentos(_filtrar_ativos_validos(df_ativos), "baixa_trm_eqp", multiplo=True, altura=190)
@@ -556,8 +614,9 @@ def render_modulo_termos_divergencias(df_ativos, df_termos, df_diverg, df_empreg
                 st.success("Nenhuma divergência pendente!")
     exibir_marca_desenvolvedor()
 
+
 # ==========================================
-# MÓDULO 5: DIAGNÓSTICO (LABORATÓRIO)
+# MÓDULO: DIAGNÓSTICO (LABORATÓRIO)
 # ==========================================
 def render_modulo_laboratorio(df_ativos):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
@@ -579,8 +638,9 @@ def render_modulo_laboratorio(df_ativos):
         st.rerun()
     exibir_marca_desenvolvedor()
 
+
 # ==========================================
-# MÓDULO 8: MODO OPERADOR QR CODE
+# MÓDULO: MODO OPERADOR QR CODE
 # ==========================================
 def render_operador_qrcode_eqp(df_ativos, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
