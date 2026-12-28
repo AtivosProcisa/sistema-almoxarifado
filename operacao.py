@@ -10,6 +10,8 @@ registrar_log_auditoria = nuvem.registrar_log_auditoria
 limpar_texto_matricula = nuvem.limpar_texto_matricula
 exibir_marca_desenvolvedor = nuvem.exibir_marca_desenvolvedor
 is_cadastro_invalidado = getattr(nuvem, 'is_cadastro_invalidado', lambda r: False)
+obter_permissao = getattr(nuvem, 'obter_permissao', lambda acao: False)
+normalizar_perfil = getattr(nuvem, 'normalizar_perfil', lambda p: p)
 gerar_termo_pdf = pdf_termo.gerar_termo_pdf
 
 
@@ -268,7 +270,7 @@ def render_modulo_solicitacao(df_ativos, df_empregados):
                             'origem': origem.strip() if len(df_sel_ativos) == 1 else (str(row_at.get('cautela', '')).strip() or origem.strip()),
                             'destino': dest_salvar, 'solicitante': st.session_state.get('nome_real', dest_salvar),
                             'matricula_solicitante': mat_salvar, 'autorizador': 'Pendente',
-                            'status_mov': 'Aguardando Conferência', 'nf_procisa': nf_edit.strip(),
+                            'status_mov': 'Aguardando Aprovação', 'nf_procisa': nf_edit.strip(),
                             'projeto': projeto.strip(), 'coordenacao': coordenacao.strip(),
                             'data_efetiva': data_mov.strftime('%Y-%m-%d')
                         })
@@ -287,11 +289,17 @@ def render_modulo_solicitacao(df_ativos, df_empregados):
 
 
 # ==========================================
-# MÓDULO: CENTRAL DE VALIDAÇÕES
+# MÓDULO: CENTRAL DE VALIDAÇÕES (APROVAÇÃO EM 2 ETAPAS + BLOQUEIO DE BAIXA)
 # ==========================================
 def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
-    st.subheader("✅ Central de Validações (Almoxarifado)")
+    st.subheader("✅ Central de Validações e Aprovações (Fluxo em 2 Etapas)")
+
+    pode_aprovar = obter_permissao("aprovar_solicitacao")
+    pode_executar = obter_permissao("executar_mov")
+    pode_baixar = obter_permissao("aprovar_descarte_baixa")
+    perfil_atual = normalizar_perfil(st.session_state.get('perfil', ''))
+    usuario_nome_logado = str(st.session_state.get('nome_real', '') or '').strip().upper()
 
     if st.session_state.get('msg_sucesso'):
         st.success(st.session_state.msg_sucesso)
@@ -300,112 +308,170 @@ def render_modulo_validacoes(df_ativos, df_mov, df_termos, df_empregados):
             st.rerun()
         st.divider()
 
-    movs_pendentes = df_mov[df_mov['status_mov'] == 'Aguardando Conferência'].copy() if not df_mov.empty else pd.DataFrame()
-    if movs_pendentes.empty:
-        st.success("🎉 Excelente! Nenhuma solicitação pendente no momento.")
-    else:
-        df_mov_view = movs_pendentes[['id_mov', 'data_hora', 'tipo_mov', 'patrimonio', 'origem', 'destino', 'solicitante', 'matricula_solicitante']].copy()
-        df_mov_view.insert(0, "Excluir", False)
-        df_mov_editado = st.data_editor(
-            df_mov_view, hide_index=True, use_container_width=True,
-            disabled=[c for c in df_mov_view.columns if c != "Excluir"],
-            column_config={"Excluir": st.column_config.CheckboxColumn("🗑️ Cancelar?", default=False)},
-            key="editor_mov_pendentes"
-        )
-        movs_sel = df_mov_editado[df_mov_editado["Excluir"] == True]
-        if not movs_sel.empty:
-            if st.button(f"🗑️ Confirmar Cancelamento ({len(movs_sel)})", type="primary"):
-                for m_del in movs_sel['id_mov'].tolist():
-                    supabase.table('movimentacoes').delete().eq('id_mov', m_del).execute()
-                registrar_log_auditoria("CANCELAMENTO MOV.", f"{len(movs_sel)} itens", "Solicitações canceladas da fila.")
-                st.cache_data.clear()
-                st.rerun()
+    def _extrair_chave_lote(row):
+        partes = str(row.get('id_mov', '')).split('-')
+        pref = f"{partes[0]}-{partes[1]}-{partes[2]}" if len(partes) >= 3 else str(row.get('id_mov', ''))
+        return f"{pref} | {row.get('tipo_mov')} -> {row.get('destino')} (Mat: {row.get('matricula_solicitante')})"
 
-        st.divider()
-        def _extrair_chave_lote(row):
-            partes = str(row.get('id_mov', '')).split('-')
-            pref = f"{partes[0]}-{partes[1]}-{partes[2]}" if len(partes) >= 3 else str(row.get('id_mov', ''))
-            return f"{pref} | {row.get('tipo_mov')} -> {row.get('destino')} (Mat: {row.get('matricula_solicitante')})"
+    movs_aguardando_aprov = (
+        df_mov[df_mov['status_mov'].isin(['Aguardando Aprovação', 'Aguardando Conferência'])].copy()
+        if not df_mov.empty else pd.DataFrame()
+    )
+    movs_aprovadas = (
+        df_mov[df_mov['status_mov'] == 'Aprovado pelo Supervisor'].copy()
+        if not df_mov.empty else pd.DataFrame()
+    )
 
-        movs_pendentes['chave_lote'] = movs_pendentes.apply(_extrair_chave_lote, axis=1)
-        modo_val = st.radio("Modo de Validação:", ["📦 Validar Lote Completo", "🔍 Validar Item Individual"], horizontal=True)
-        if modo_val.startswith("📦"):
-            lote_escolhido = st.selectbox("Selecione o Lote Pendente:", movs_pendentes['chave_lote'].unique().tolist())
-            df_lote_atual = movs_pendentes[movs_pendentes['chave_lote'] == lote_escolhido].copy()
+    aba_aprov, aba_exec = st.tabs([
+        f"1️⃣ Aprovação da Supervisão ({len(movs_aguardando_aprov)})",
+        f"2️⃣ Execução Física / Almoxarifado ({len(movs_aprovadas)})"
+    ])
+
+    # --- ETAPA 1: APROVAÇÃO DA SUPERVISÃO ---
+    with aba_aprov:
+        if movs_aguardando_aprov.empty:
+            st.success("🎉 Nenhuma solicitação aguardando aprovação da Supervisão.")
         else:
-            id_ind = st.selectbox("Selecione o ID da Movimentação:", movs_pendentes['id_mov'].tolist())
-            df_lote_atual = movs_pendentes[movs_pendentes['id_mov'] == id_ind].copy()
-
-        if not df_lote_atual.empty:
-            mov_ref = df_lote_atual.iloc[0].to_dict()
-            tipo_m = str(mov_ref.get('tipo_mov', ''))
-            nome_res, mat_res, _, _, _, _ = _resolver_dados_termo_colaborador(
-                mov_ref.get('destino', ''), mov_ref.get('matricula_solicitante', ''),
-                mov_ref.get('coordenacao', ''), mov_ref.get('projeto', ''), df_empregados
+            st.dataframe(
+                movs_aguardando_aprov[['id_mov', 'data_hora', 'tipo_mov', 'patrimonio', 'origem', 'destino', 'solicitante', 'status_mov']],
+                use_container_width=True, hide_index=True
             )
-            cautela_sugerida = nome_res if tipo_m.startswith("MOV-01") else str(mov_ref.get('destino', ''))
-            opcoes_st = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado"]
-            idx_sug = 0 if (tipo_m.startswith("MOV-02") or tipo_m.startswith("MOV-05") or 'ALMOX' in str(mov_ref.get('destino', '')).upper()) else (2 if (tipo_m.startswith("MOV-04") or 'LAB' in str(mov_ref.get('destino', '')).upper()) else 1)
 
-            with st.form("form_validacao_lote"):
-                colA, colB = st.columns(2)
-                with colA: novo_status = st.selectbox("Novo Status no Sistema:", opcoes_st, index=idx_sug)
-                with colB: nova_cautela = st.text_input("Atualizar Cautela (Responsável / Destino)", value=cautela_sugerida)
-                d365_ok = st.checkbox("Status e Localização conferem no sistema central?")
-                eponto_ok = st.checkbox("Movimentação validada no e-Ponto?")
-                fisico_ok = st.checkbox("Estado físico, Série e Acessórios conferem?")
-                gerar_termo_mov = st.radio("📄 Gerar Termo de Responsabilidade (Enviar para Fila de Impressão)?", ["Sim", "Não"], horizontal=True, index=0) if tipo_m.startswith("MOV-01") else "Não"
+            if not pode_aprovar:
+                st.info("🔒 **Aguardando aprovação do Supervisor.** Seu perfil não possui permissão para aprovar movimentações antes da Supervisão.")
+            else:
+                movs_aguardando_aprov['chave_lote'] = movs_aguardando_aprov.apply(_extrair_chave_lote, axis=1)
+                modo_ap = st.radio("Modo de Aprovação:", ["📦 Aprovar Lote Completo", "🔍 Aprovar Item Individual"], horizontal=True, key="modo_ap_et1")
+                if modo_ap.startswith("📦"):
+                    lote_ap = st.selectbox("Selecione o Lote para Aprovar:", movs_aguardando_aprov['chave_lote'].unique().tolist(), key="sel_lote_ap")
+                    df_ap_sel = movs_aguardando_aprov[movs_aguardando_aprov['chave_lote'] == lote_ap].copy()
+                else:
+                    id_ap = st.selectbox("Selecione o ID da Movimentação:", movs_aguardando_aprov['id_mov'].tolist(), key="sel_id_ap")
+                    df_ap_sel = movs_aguardando_aprov[movs_aguardando_aprov['id_mov'] == id_ap].copy()
 
-                if st.form_submit_button(f"✅ Validar e Concluir ({len(df_lote_atual)} item/itens)", type="primary"):
-                    if d365_ok and eponto_ok and fisico_ok:
-                        stamp_trm = datetime.now().strftime('%Y%m%d%H%M%S')
-                        termos_inserir = []
-                        for idx_v, (_, m_row) in enumerate(df_lote_atual.iterrows(), start=1):
-                            pat_i = str(m_row['patrimonio']).strip()
-                            nome_emp_v, mat_emp_v, _, _, proj_emp_v, unid_emp_v = _resolver_dados_termo_colaborador(
-                                nova_cautela.strip(), m_row.get('matricula_solicitante', ''),
-                                m_row.get('coordenacao', ''), m_row.get('projeto', ''), df_empregados
+                if not df_ap_sel.empty:
+                    solicitante_lote = str(df_ap_sel.iloc[0].get('solicitante', '') or '').strip().upper()
+                    eh_propria = (solicitante_lote == usuario_nome_logado) and (perfil_atual != "Supervisor")
+
+                    c_ap1, c_ap2 = st.columns(2)
+                    with c_ap1:
+                        if eh_propria:
+                            st.warning("⛔ Regra de Governança: Você não pode aprovar a própria movimentação.")
+                        elif st.button(f"✅ Aprovar e Liberar para Almoxarifado ({len(df_ap_sel)} item/itens)", type="primary", use_container_width=True):
+                            for id_m_ok in df_ap_sel['id_mov'].tolist():
+                                supabase.table('movimentacoes').update({
+                                    'status_mov': 'Aprovado pelo Supervisor',
+                                    'autorizador': st.session_state.nome_real
+                                }).eq('id_mov', str(id_m_ok).strip()).execute()
+                            registrar_log_auditoria(
+                                "APROVAÇÃO MOVIMENTAÇÃO",
+                                f"{len(df_ap_sel)} itens",
+                                f"Aprovado por {st.session_state.nome_real} e liberado para execução física."
                             )
-                            supabase.table('ativos_master').update({
-                                'status_sistema': novo_status,
-                                'cautela': nome_emp_v if tipo_m.startswith("MOV-01") else nova_cautela.strip(),
-                                'projeto': proj_emp_v, 'coordenacao': unid_emp_v,
-                                'nf_procisa': str(m_row.get('nf_procisa', '')).strip(),
-                                'atualizado_em': str(m_row.get('data_efetiva', datetime.now().strftime('%Y-%m-%d'))).strip()
-                            }).eq('patrimonio', pat_i).execute()
-                            supabase.table('movimentacoes').update({
-                                'status_mov': 'Concluído',
-                                'destino': nome_emp_v if tipo_m.startswith("MOV-01") else nova_cautela.strip(),
-                                'matricula_solicitante': mat_emp_v, 'autorizador': st.session_state.nome_real
-                            }).eq('id_mov', str(m_row['id_mov']).strip()).execute()
-                            if tipo_m.startswith("MOV-01") and gerar_termo_mov == "Sim":
-                                termos_inserir.append({
-                                    'id_termo': f"TRM-{stamp_trm}-{idx_v:02d}", 'patrimonio': pat_i,
-                                    'responsavel': nome_emp_v, 'matricula': mat_emp_v, 'unidade': unid_emp_v,
-                                    'data_emissao': datetime.now().strftime('%Y-%m-%d'), 'data_baixa': '', 'status_termo': 'Pendente Impressão'
-                                })
-                            elif tipo_m.startswith("MOV-02") and not df_termos.empty:
-                                for _, t_row in df_termos[(df_termos['patrimonio'].astype(str) == pat_i) & (df_termos['status_termo'].isin(['Ativo', 'Pendente Impressão']))].iterrows():
-                                    supabase.table('termos').update({'data_baixa': datetime.now().strftime('%Y-%m-%d'), 'status_termo': 'Encerrado'}).eq('id_termo', t_row['id_termo']).execute()
-                        if termos_inserir:
-                            supabase.table('termos').insert(termos_inserir).execute()
-                            st.session_state.msg_sucesso = f"✅ {len(termos_inserir)} equipamento(s) validado(s)! Termo enviado para a Fila de Impressão."
-                        else:
-                            st.session_state.msg_sucesso = f"✅ {len(df_lote_atual)} equipamento(s) validado(s) com sucesso!"
-                        registrar_log_auditoria("VALIDAÇÃO LOTE", f"{len(df_lote_atual)} itens", f"Cautela: {nova_cautela.strip()} | Termo: {gerar_termo_mov}")
-                        st.cache_data.clear()
-                        st.rerun()
-                    else:
-                        st.error("Complete as 3 caixas de verificação antes de validar.")
+                            st.session_state.msg_sucesso = f"✅ {len(df_ap_sel)} item(ns) aprovado(s) e liberado(s) para a Etapa 2 (Execução Física)!"
+                            st.cache_data.clear()
+                            st.rerun()
+                    with c_ap2:
+                        if st.button(f"🗑️ Reprovar / Cancelar ({len(df_ap_sel)} item/itens)", use_container_width=True):
+                            for id_m_del in df_ap_sel['id_mov'].tolist():
+                                supabase.table('movimentacoes').delete().eq('id_mov', str(id_m_del).strip()).execute()
+                            registrar_log_auditoria("REPROVAÇÃO MOV.", f"{len(df_ap_sel)} itens", f"Solicitação cancelada por {st.session_state.nome_real}.")
+                            st.cache_data.clear()
+                            st.rerun()
+
+    # --- ETAPA 2: EXECUÇÃO FÍSICA / ALMOXARIFADO ---
+    with aba_exec:
+        if movs_aprovadas.empty:
+            st.info("Nenhuma movimentação aprovada aguardando execução física no momento.")
+        else:
+            st.dataframe(
+                movs_aprovadas[['id_mov', 'data_hora', 'tipo_mov', 'patrimonio', 'origem', 'destino', 'solicitante', 'autorizador']],
+                use_container_width=True, hide_index=True
+            )
+
+            if not pode_executar:
+                st.warning("🔒 Seu usuário não possui permissão para executar movimentações físicas.")
+            else:
+                movs_aprovadas['chave_lote'] = movs_aprovadas.apply(_extrair_chave_lote, axis=1)
+                modo_val = st.radio("Modo de Execução:", ["📦 Executar Lote Completo", "🔍 Executar Item Individual"], horizontal=True, key="modo_ex_et2")
+                if modo_val.startswith("📦"):
+                    lote_escolhido = st.selectbox("Selecione o Lote Aprovado:", movs_aprovadas['chave_lote'].unique().tolist(), key="sel_lote_ex")
+                    df_lote_atual = movs_aprovadas[movs_aprovadas['chave_lote'] == lote_escolhido].copy()
+                else:
+                    id_ind = st.selectbox("Selecione o ID da Movimentação:", movs_aprovadas['id_mov'].tolist(), key="sel_id_ex")
+                    df_lote_atual = movs_aprovadas[movs_aprovadas['id_mov'] == id_ind].copy()
+
+                if not df_lote_atual.empty:
+                    mov_ref = df_lote_atual.iloc[0].to_dict()
+                    tipo_m = str(mov_ref.get('tipo_mov', ''))
+                    nome_res, mat_res, _, _, _, _ = _resolver_dados_termo_colaborador(
+                        mov_ref.get('destino', ''), mov_ref.get('matricula_solicitante', ''),
+                        mov_ref.get('coordenacao', ''), mov_ref.get('projeto', ''), df_empregados
+                    )
+                    cautela_sugerida = nome_res if tipo_m.startswith("MOV-01") else str(mov_ref.get('destino', ''))
+                    opcoes_st = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado"] if pode_baixar else ["Disponível", "Em uso", "Em manutenção", "Em trânsito"]
+                    idx_sug = 0 if (tipo_m.startswith("MOV-02") or tipo_m.startswith("MOV-05") or 'ALMOX' in str(mov_ref.get('destino', '')).upper()) else (2 if (tipo_m.startswith("MOV-04") or 'LAB' in str(mov_ref.get('destino', '')).upper()) else 1)
+
+                    with st.form("form_validacao_lote"):
+                        colA, colB = st.columns(2)
+                        with colA: novo_status = st.selectbox("Novo Status no Sistema:", opcoes_st, index=idx_sug)
+                        with colB: nova_cautela = st.text_input("Atualizar Cautela (Responsável / Destino)", value=cautela_sugerida)
+                        d365_ok = st.checkbox("Status e Localização conferem no sistema central?")
+                        eponto_ok = st.checkbox("Movimentação validada no e-Ponto?")
+                        fisico_ok = st.checkbox("Estado físico, Série e Acessórios conferem?")
+                        gerar_termo_mov = st.radio("📄 Gerar Termo de Responsabilidade (Enviar para Fila de Impressão)?", ["Sim", "Não"], horizontal=True, index=0) if tipo_m.startswith("MOV-01") else "Não"
+
+                        if st.form_submit_button(f"✅ Concluir Execução Física ({len(df_lote_atual)} item/itens)", type="primary"):
+                            if d365_ok and eponto_ok and fisico_ok:
+                                stamp_trm = datetime.now().strftime('%Y%m%d%H%M%S')
+                                termos_inserir = []
+                                for idx_v, (_, m_row) in enumerate(df_lote_atual.iterrows(), start=1):
+                                    pat_i = str(m_row['patrimonio']).strip()
+                                    nome_emp_v, mat_emp_v, _, _, proj_emp_v, unid_emp_v = _resolver_dados_termo_colaborador(
+                                        nova_cautela.strip(), m_row.get('matricula_solicitante', ''),
+                                        m_row.get('coordenacao', ''), m_row.get('projeto', ''), df_empregados
+                                    )
+                                    supabase.table('ativos_master').update({
+                                        'status_sistema': novo_status,
+                                        'cautela': nome_emp_v if tipo_m.startswith("MOV-01") else nova_cautela.strip(),
+                                        'projeto': proj_emp_v, 'coordenacao': unid_emp_v,
+                                        'nf_procisa': str(m_row.get('nf_procisa', '')).strip(),
+                                        'atualizado_em': str(m_row.get('data_efetiva', datetime.now().strftime('%Y-%m-%d'))).strip()
+                                    }).eq('patrimonio', pat_i).execute()
+                                    supabase.table('movimentacoes').update({
+                                        'status_mov': 'Concluído',
+                                        'destino': nome_emp_v if tipo_m.startswith("MOV-01") else nova_cautela.strip(),
+                                        'matricula_solicitante': mat_emp_v
+                                    }).eq('id_mov', str(m_row['id_mov']).strip()).execute()
+                                    if tipo_m.startswith("MOV-01") and gerar_termo_mov == "Sim":
+                                        termos_inserir.append({
+                                            'id_termo': f"TRM-{stamp_trm}-{idx_v:02d}", 'patrimonio': pat_i,
+                                            'responsavel': nome_emp_v, 'matricula': mat_emp_v, 'unidade': unid_emp_v,
+                                            'data_emissao': datetime.now().strftime('%Y-%m-%d'), 'data_baixa': '', 'status_termo': 'Pendente Impressão'
+                                        })
+                                    elif tipo_m.startswith("MOV-02") and not df_termos.empty:
+                                        for _, t_row in df_termos[(df_termos['patrimonio'].astype(str) == pat_i) & (df_termos['status_termo'].isin(['Ativo', 'Pendente Impressão']))].iterrows():
+                                            supabase.table('termos').update({'data_baixa': datetime.now().strftime('%Y-%m-%d'), 'status_termo': 'Encerrado'}).eq('id_termo', t_row['id_termo']).execute()
+                                if termos_inserir:
+                                    supabase.table('termos').insert(termos_inserir).execute()
+                                    st.session_state.msg_sucesso = f"✅ {len(termos_inserir)} equipamento(s) concluído(s)! Termo enviado para a Fila de Impressão."
+                                else:
+                                    st.session_state.msg_sucesso = f"✅ {len(df_lote_atual)} equipamento(s) concluído(s) com sucesso!"
+                                registrar_log_auditoria("EXECUÇÃO MOVIMENTAÇÃO", f"{len(df_lote_atual)} itens", f"Executado por {st.session_state.nome_real} | Cautela: {nova_cautela.strip()} | Termo: {gerar_termo_mov}")
+                                st.cache_data.clear()
+                                st.rerun()
+                            else:
+                                st.error("Complete as 3 caixas de verificação antes de concluir.")
 
     st.divider()
     with st.expander("🛠️ Movimentação Avulsa (Excepcional — Somente Cadastros Válidos)"):
         df_av_sel = render_seletor_excel_equipamentos(_filtrar_ativos_validos(df_ativos), "avulso_val_eqp", multiplo=True, altura=190)
         if not df_av_sel.empty:
             reg_av0 = df_av_sel.iloc[0].to_dict()
+            op_st_av = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado"] if pode_baixar else ["Disponível", "Em uso", "Em manutenção", "Em trânsito"]
             with st.form("form_avulso"):
                 cA, cB, cC = st.columns(3)
-                with cA: status_av = st.selectbox("Status", ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado"])
+                with cA: status_av = st.selectbox("Status", op_st_av)
                 with cB: cautela_av = st.text_input("Nova Cautela", value=reg_av0.get('cautela', ''))
                 with cC: end1_av = st.text_input("Endereçamento 01", value=reg_av0.get('enderecamento_01', ''))
                 if st.form_submit_button(f"✅ Atualizar {len(df_av_sel)} Equipamento(s)"):
@@ -676,7 +742,9 @@ def render_operador_qrcode_eqp(df_ativos, df_empregados):
                             n_end1 = st.text_input("Endereçamento 01:", value=reg_eq.get('enderecamento_01', ''))
                             n_end2 = st.text_input("Endereçamento 02:", value=reg_eq.get('enderecamento_02', ''))
                         with ce2: n_caut = st.text_input("Cautela / Localização:", value=reg_eq.get('cautela', 'ALMOXARIFADO CENTRAL'))
-                        with ce3: n_st = st.selectbox("Status:", ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado"])
+                        with ce3:
+                            op_qr_st = ["Disponível", "Em uso", "Em manutenção", "Em trânsito", "Baixado"] if obter_permissao("aprovar_descarte_baixa") else ["Disponível", "Em uso", "Em manutenção", "Em trânsito"]
+                            n_st = st.selectbox("Status:", op_qr_st)
                         if st.form_submit_button("🚀 Atualizar Localização", type="primary"):
                             supabase.table('ativos_master').update({
                                 'enderecamento_01': n_end1.strip().upper(), 'enderecamento_02': n_end2.strip().upper(),

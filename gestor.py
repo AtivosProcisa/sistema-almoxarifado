@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import io
+import json
 from datetime import datetime
 import nuvem
 import operacao
@@ -31,6 +32,9 @@ calcular_dias_sem_mov = getattr(nuvem, 'calcular_dias_sem_mov', lambda x: "0")
 normalizar_perfil = getattr(nuvem, 'normalizar_perfil', lambda p: p)
 obter_permissao = getattr(nuvem, 'obter_permissao', lambda acao: True)
 PERFIS_OFICIAIS = getattr(nuvem, 'PERFIS_OFICIAIS', ["Supervisor", "Armazenista", "Operação Procisa"])
+CATALOGO_PERMISSOES = getattr(nuvem, 'CATALOGO_PERMISSOES', [])
+PERMISSOES_PADRAO_PERFIL = getattr(nuvem, 'PERMISSOES_PADRAO_PERFIL', {})
+parse_permissoes_usuario = getattr(nuvem, 'parse_permissoes_usuario', lambda p, raw="": {})
 
 
 def inicializar_prefs_nuvem():
@@ -835,7 +839,7 @@ def render_modulo_dashboard(df_ativos, df_mov, df_termos, df_diverg, df_empregad
 
 
 # ==========================================
-# MÓDULO: GESTÃO DE USUÁRIOS (EXCLUSIVO SUPERVISOR)
+# MÓDULO: GESTÃO DE USUÁRIOS (EXCLUSIVO SUPERVISOR — COM CHECKBOXES INDIVIDUAIS)
 # ==========================================
 def render_modulo_usuarios(df_usuarios):
     if not obter_permissao("gestao_usuarios"):
@@ -843,65 +847,128 @@ def render_modulo_usuarios(df_usuarios):
         st.stop()
 
     st.markdown("<style>div.block-container{padding-top: 2.8rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
-    st.subheader("👥 Painel Admin — Gestão de Usuários e Perfis de Acesso")
+    st.subheader("👥 Painel Admin — Gestão de Usuários e Permissões Individuais")
 
-    aba_listar, aba_novo, aba_editar = st.tabs(["Visão Geral", "Novo Usuário", "Editar / Bloquear Usuário"])
+    aba_listar, aba_novo, aba_editar = st.tabs(["Visão Geral", "➕ Novo Usuário (Com Permissões)", "✏️ Editar Permissões / Bloquear"])
+
     with aba_listar:
-        st.dataframe(df_usuarios, use_container_width=True, hide_index=True)
+        if not df_usuarios.empty:
+            df_u_show = df_usuarios.copy()
+            if 'permissoes' in df_u_show.columns:
+                df_u_show['permissoes_resumo'] = df_u_show.apply(
+                    lambda r: f"{sum(1 for v in parse_permissoes_usuario(r.get('perfil',''), r.get('permissoes','')).values() if v)}/{len(CATALOGO_PERMISSOES)} ações ativas",
+                    axis=1
+                )
+            cols_u = [c for c in ['usuario', 'nome', 'perfil', 'permissoes_resumo'] if c in df_u_show.columns]
+            st.dataframe(df_u_show[cols_u], use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum usuário cadastrado.")
 
     with aba_novo:
-        with st.form("form_novo_user"):
+        st.caption("Escolha o Perfil Base para pré-marcar as permissões padrão e, antes de concluir, marque ou desmarque cada ação individualmente.")
+        novo_perfil = st.selectbox("1️⃣ Nível de Acesso (Perfil Base) *:", PERFIS_OFICIAIS, key="novo_user_perfil_base")
+        padrao_p = PERMISSOES_PADRAO_PERFIL.get(novo_perfil, {})
+
+        with st.form(f"form_novo_user_{novo_perfil}"):
             col1, col2 = st.columns(2)
             with col1:
                 novo_login = st.text_input("Matrícula / Login de Acesso *")
                 novo_nome = st.text_input("Nome Completo *")
             with col2:
                 nova_senha = st.text_input("Senha Inicial *", type="password")
-                novo_perfil = st.selectbox("Nível de Acesso (Perfil) *", PERFIS_OFICIAIS)
+                st.text_input("Perfil Selecionado", value=novo_perfil, disabled=True)
 
-            if st.form_submit_button("Cadastrar Usuário", type="primary"):
+            st.markdown("###### 2️⃣ Permissões Individuais (Clique para habilitar ou desabilitar cada ação):")
+            cp1, cp2 = st.columns(2)
+            perms_novas = {}
+            for idx_p, (chave_p, rotulo_p) in enumerate(CATALOGO_PERMISSOES):
+                alvo_col = cp1 if idx_p % 2 == 0 else cp2
+                with alvo_col:
+                    perms_novas[chave_p] = st.checkbox(
+                        rotulo_p,
+                        value=bool(padrao_p.get(chave_p, False)),
+                        key=f"chk_novo_{novo_perfil}_{chave_p}"
+                    )
+
+            if st.form_submit_button("💾 Cadastrar Usuário com Permissões", type="primary"):
                 if novo_login.strip() and nova_senha.strip() and novo_nome.strip():
                     login_limpo = novo_login.strip()
                     if not df_usuarios.empty and login_limpo in df_usuarios['usuario'].values:
                         st.error("Este login já existe! Escolha outro.")
                     else:
                         try:
+                            perms_json = json.dumps(perms_novas, ensure_ascii=False)
                             supabase.table('usuarios').insert({
-                                'usuario': login_limpo, 'senha': str(nova_senha).strip(),
-                                'perfil': novo_perfil, 'nome': novo_nome.strip()
+                                'usuario': login_limpo,
+                                'senha': str(nova_senha).strip(),
+                                'perfil': novo_perfil,
+                                'nome': novo_nome.strip(),
+                                'permissoes': perms_json
                             }).execute()
                             st.cache_data.clear()
-                            registrar_log_auditoria("CRIAÇÃO USUÁRIO", login_limpo, f"Usuário '{novo_nome.strip()}' criado com perfil '{novo_perfil}'.")
+                            qtd_ativas = sum(1 for v in perms_novas.values() if v)
+                            registrar_log_auditoria(
+                                "CRIAÇÃO USUÁRIO",
+                                login_limpo,
+                                f"Usuário '{novo_nome.strip()}' criado com perfil '{novo_perfil}' ({qtd_ativas}/{len(CATALOGO_PERMISSOES)} permissões ativas)."
+                            )
                             st.success(f"✅ Usuário {novo_nome} cadastrado com sucesso!")
                             st.rerun()
                         except Exception as e:
-                            st.error(f"Erro ao criar usuário: {e}")
+                            st.error(f"Erro ao criar usuário (verifique se a coluna 'permissoes' foi criada no Supabase): {e}")
                 else:
                     st.error("Preencha todos os campos obrigatórios.")
 
     with aba_editar:
         if not df_usuarios.empty:
-            usuario_editar = st.selectbox("Selecione o Usuário para alterar:", df_usuarios['usuario'].tolist())
+            usuario_editar = st.selectbox("Selecione o Usuário para alterar:", df_usuarios['usuario'].tolist(), key="sel_user_editar")
             if usuario_editar:
                 user_match = df_usuarios[df_usuarios['usuario'] == usuario_editar].iloc[0].to_dict()
+                opcoes_p_ed = PERFIS_OFICIAIS + ["Bloqueado"]
+                perfil_atual = normalizar_perfil(user_match.get('perfil', 'Operação Procisa')) if str(user_match.get('perfil', '')) != "Bloqueado" else "Bloqueado"
+                idx_p = opcoes_p_ed.index(perfil_atual) if perfil_atual in opcoes_p_ed else 0
+
                 col_a, col_b = st.columns(2)
                 with col_a:
-                    senha_reset = st.text_input("Nova Senha", value=str(user_match.get('senha', '')))
+                    senha_reset = st.text_input("Nova Senha", value=str(user_match.get('senha', '')), key=f"ed_sen_{usuario_editar}")
                 with col_b:
-                    opcoes_p_ed = PERFIS_OFICIAIS + ["Bloqueado"]
-                    perfil_atual = normalizar_perfil(user_match.get('perfil', 'Operação Procisa')) if str(user_match.get('perfil', '')) != "Bloqueado" else "Bloqueado"
-                    idx_p = opcoes_p_ed.index(perfil_atual) if perfil_atual in opcoes_p_ed else 0
-                    perfil_edit = st.selectbox("Mudar Perfil / Status", opcoes_p_ed, index=idx_p)
+                    perfil_edit = st.selectbox("Mudar Perfil / Status", opcoes_p_ed, index=idx_p, key=f"ed_perf_{usuario_editar}")
 
-                motivo_u = st.text_input("Motivo da Alteração / Bloqueio (Para Auditoria):")
+                perms_atuais = parse_permissoes_usuario(perfil_edit if perfil_edit != "Bloqueado" else perfil_atual, user_match.get('permissoes', ''))
+                if perfil_edit != perfil_atual and perfil_edit in PERMISSOES_PADRAO_PERFIL:
+                    perms_atuais = dict(PERMISSOES_PADRAO_PERFIL[perfil_edit])
+
+                st.markdown("###### Permissões Individuais deste Usuário:")
+                ep1, ep2 = st.columns(2)
+                perms_editadas = {}
+                for idx_e, (chave_e, rotulo_e) in enumerate(CATALOGO_PERMISSOES):
+                    alvo_col_e = ep1 if idx_e % 2 == 0 else ep2
+                    with alvo_col_e:
+                        perms_editadas[chave_e] = st.checkbox(
+                            rotulo_e,
+                            value=bool(perms_atuais.get(chave_e, False)),
+                            key=f"chk_ed_{usuario_editar}_{perfil_edit}_{chave_e}"
+                        )
+
+                motivo_u = st.text_input("Motivo da Alteração / Bloqueio (Para Auditoria):", key=f"mot_u_{usuario_editar}")
                 col_bt1, col_bt2 = st.columns(2)
                 with col_bt1:
-                    if st.button("💾 Salvar Alterações", use_container_width=True, type="primary"):
+                    if st.button("💾 Salvar Alterações e Permissões", use_container_width=True, type="primary"):
                         try:
-                            supabase.table('usuarios').update({'senha': str(senha_reset).strip(), 'perfil': perfil_edit}).eq('usuario', usuario_editar).execute()
+                            perms_json_ed = json.dumps(perms_editadas, ensure_ascii=False)
+                            supabase.table('usuarios').update({
+                                'senha': str(senha_reset).strip(),
+                                'perfil': perfil_edit,
+                                'permissoes': perms_json_ed
+                            }).eq('usuario', usuario_editar).execute()
                             st.cache_data.clear()
-                            registrar_log_auditoria("EDIÇÃO USUÁRIO", usuario_editar, f"Perfil alterado para '{perfil_edit}'. Motivo: {motivo_u.strip()}")
-                            st.success(f"✅ Dados de {usuario_editar} atualizados!")
+                            qtd_at_ed = sum(1 for v in perms_editadas.values() if v)
+                            registrar_log_auditoria(
+                                "EDIÇÃO USUÁRIO",
+                                usuario_editar,
+                                f"Perfil: '{perfil_edit}' ({qtd_at_ed}/{len(CATALOGO_PERMISSOES)} permissões ativas). Motivo: {motivo_u.strip()}"
+                            )
+                            st.success(f"✅ Dados e permissões de {usuario_editar} atualizados!")
                             st.rerun()
                         except Exception as e:
                             st.error(f"Erro ao atualizar usuário: {e}")

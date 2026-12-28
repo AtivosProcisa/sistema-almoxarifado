@@ -102,7 +102,7 @@ COLUNAS_DIVERG = [
 ]
 
 COLUNAS_EMPREGADOS = ['matricula', 'nome', 'cpf', 'rg', 'projeto', 'unidade']
-COLUNAS_USUARIOS = ['usuario', 'senha', 'perfil', 'nome']
+COLUNAS_USUARIOS = ['usuario', 'senha', 'perfil', 'nome', 'permissoes']
 
 COLUNAS_FERRAMENTAS = [
     'id_controle', 'codigo_d365', 'descricao_d365', 'descricao_ferramenta',
@@ -455,9 +455,26 @@ def salvar_preferencias_colunas(cols_inv=None, cols_mov=None, cols_trm=None, col
         st.session_state.saved_cols_fer = cols_fer
 
 # ==========================================
-# MATRIZ DE HIERARQUIA E PERMISSÕES (RBAC)
+# MATRIZ DE HIERARQUIA E PERMISSÕES GRANULARES (RBAC)
 # ==========================================
 PERFIS_OFICIAIS = ["Supervisor", "Armazenista", "Operação Procisa"]
+
+CATALOGO_PERMISSOES = [
+    ("incluir_item", "Cadastrar / registrar recebimento de equipamentos"),
+    ("editar_operacional", "Editar dados operacionais (localização, cautela, condição física, observações)"),
+    ("editar_mestre_critico", "Editar dados mestres críticos (patrimônio, série, valor, NF)"),
+    ("criar_solicitacao", "Preparar / solicitar movimentações para aprovação"),
+    ("aprovar_solicitacao", "Aprovar movimentações (Etapa 1 — Supervisão)"),
+    ("executar_mov", "Executar entrega, devolução e movimentação física (Etapa 2)"),
+    ("alterar_localizacao", "Atualizar localização / Modo Operador QR Code"),
+    ("roubo_furto_preencher", "Anexar foto/evidência e registrar ocorrências (Roubo/Furto)"),
+    ("segregar_descarte", "Segregar equipamentos para descarte"),
+    ("aprovar_descarte_baixa", "Efetuar baixa definitiva / aprovar descarte"),
+    ("inativar_registro", "Invalidar cadastro / exclusão em massa"),
+    ("exportar_total", "Exportar relatórios completos (.xlsx) e backup"),
+    ("gestao_usuarios", "Gerir usuários e permissões (Admin)"),
+    ("auditoria_total", "Visualizar auditoria completa (somente consulta, sem alterar/excluir)")
+]
 
 def normalizar_perfil(perfil_bruto):
     p = str(perfil_bruto or "").strip().lower()
@@ -467,30 +484,77 @@ def normalizar_perfil(perfil_bruto):
         return "Armazenista"
     return "Operação Procisa"
 
-MATRIZ_PERMISSOES = {
+PERMISSOES_PADRAO_PERFIL = {
     "Supervisor": {
-        "dashboard": "total", "incluir_item": True, "editar_mestre": "total",
+        "incluir_item": True, "editar_operacional": True, "editar_mestre_critico": True,
         "criar_solicitacao": True, "aprovar_solicitacao": True, "executar_mov": True,
-        "alterar_localizacao": True, "roubo_furto": "total", "segregar_descarte": True,
-        "aprovar_descarte_baixa": True, "inativar_registro": True, "exportar": "total",
-        "gestao_usuarios": True, "auditoria": "total"
+        "alterar_localizacao": True, "roubo_furto_preencher": True, "segregar_descarte": True,
+        "aprovar_descarte_baixa": True, "inativar_registro": True, "exportar_total": True,
+        "gestao_usuarios": True, "auditoria_total": True
     },
     "Armazenista": {
-        "dashboard": "operacional", "incluir_item": True, "editar_mestre": "limitado",
+        "incluir_item": True, "editar_operacional": True, "editar_mestre_critico": False,
         "criar_solicitacao": True, "aprovar_solicitacao": False, "executar_mov": True,
-        "alterar_localizacao": True, "roubo_furto": "preencher", "segregar_descarte": True,
-        "aprovar_descarte_baixa": False, "inativar_registro": False, "exportar": "total",
-        "gestao_usuarios": False, "auditoria": "consulta"
+        "alterar_localizacao": True, "roubo_furto_preencher": True, "segregar_descarte": True,
+        "aprovar_descarte_baixa": False, "inativar_registro": False, "exportar_total": True,
+        "gestao_usuarios": False, "auditoria_total": True
     },
     "Operação Procisa": {
-        "dashboard": "consulta", "incluir_item": False, "editar_mestre": False,
+        "incluir_item": False, "editar_operacional": False, "editar_mestre_critico": False,
         "criar_solicitacao": True, "aprovar_solicitacao": False, "executar_mov": False,
-        "alterar_localizacao": False, "roubo_furto": "comunicar", "segregar_descarte": False,
-        "aprovar_descarte_baixa": False, "inativar_registro": False, "exportar": "limitado",
-        "gestao_usuarios": False, "auditoria": "proprias"
+        "alterar_localizacao": False, "roubo_furto_preencher": False, "segregar_descarte": False,
+        "aprovar_descarte_baixa": False, "inativar_registro": False, "exportar_total": False,
+        "gestao_usuarios": False, "auditoria_total": False
     }
 }
 
+def parse_permissoes_usuario(perfil_bruto, permissoes_raw=""):
+    perfil_norm = normalizar_perfil(perfil_bruto)
+    base = dict(PERMISSOES_PADRAO_PERFIL.get(perfil_norm, PERMISSOES_PADRAO_PERFIL["Operação Procisa"]))
+    txt = str(permissoes_raw or "").strip()
+    if txt:
+        try:
+            custom = json.loads(txt)
+            if isinstance(custom, dict):
+                for k, v in custom.items():
+                    if k in base:
+                        base[k] = bool(v)
+        except Exception:
+            pass
+    return base
+
 def obter_permissao(acao):
     perfil_norm = normalizar_perfil(st.session_state.get('perfil', ''))
-    return MATRIZ_PERMISSOES.get(perfil_norm, MATRIZ_PERMISSOES["Operação Procisa"]).get(acao, False)
+    perms = st.session_state.get('permissoes_user')
+    if not isinstance(perms, dict):
+        perms = PERMISSOES_PADRAO_PERFIL.get(perfil_norm, PERMISSOES_PADRAO_PERFIL["Operação Procisa"])
+
+    # Compatibilidade com chaves compostas usadas nos módulos
+    if acao == "editar_mestre":
+        if perms.get("editar_mestre_critico", False):
+            return "total"
+        if perms.get("editar_operacional", False):
+            return "limitado"
+        return False
+    if acao == "exportar":
+        return "total" if perms.get("exportar_total", False) else "limitado"
+    if acao == "auditoria":
+        if perfil_norm == "Supervisor" and perms.get("auditoria_total", False):
+            return "total"
+        if perms.get("auditoria_total", False):
+            return "consulta"
+        return "proprias"
+    if acao == "roubo_furto":
+        if perms.get("aprovar_descarte_baixa", False):
+            return "total"
+        if perms.get("roubo_furto_preencher", False):
+            return "preencher"
+        return "comunicar"
+    if acao == "dashboard":
+        if perfil_norm == "Supervisor":
+            return "total"
+        if perms.get("executar_mov", False):
+            return "operacional"
+        return "consulta"
+
+    return bool(perms.get(acao, False))
