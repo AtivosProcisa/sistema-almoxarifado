@@ -31,6 +31,8 @@ carregar_dados_ferramental = nuvem.carregar_dados_ferramental
 registrar_log_auditoria = nuvem.registrar_log_auditoria
 exibir_marca_desenvolvedor = nuvem.exibir_marca_desenvolvedor
 normalizar_perfil = getattr(nuvem, 'normalizar_perfil', lambda p: p)
+parse_permissoes_usuario = getattr(nuvem, 'parse_permissoes_usuario', lambda p, raw="": {})
+obter_permissao = getattr(nuvem, 'obter_permissao', lambda acao: False)
 
 # ==========================================
 # DETECÇÃO AUTOMÁTICA DE SMARTPHONE + CSS
@@ -60,21 +62,17 @@ if is_mobile:
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
         }
-        /* Esconde a barra lateral no modo simplificado mobile */
         [data-testid="stSidebar"], [data-testid="collapsedControl"] {
             display: none !important;
         }
-        /* Botões maiores e confortáveis para toque */
         .stButton > button {
             min-height: 44px !important;
             font-size: 0.92rem !important;
             border-radius: 10px !important;
         }
-        /* Títulos mais compactos para tela estreita */
         h1 { font-size: 1.45rem !important; }
         h2 { font-size: 1.25rem !important; }
         h3 { font-size: 1.10rem !important; }
-        /* Abas com rolagem horizontal suave */
         .stTabs [data-baseweb="tab-list"] {
             overflow-x: auto !important;
             flex-wrap: nowrap !important;
@@ -84,7 +82,6 @@ if is_mobile:
             white-space: nowrap !important;
             padding: 8px 12px !important;
         }
-        /* Cabeçalho mobile compacto */
         .mob-topbar {
             background: #f8fafc;
             border: 1px solid #e2e8f0;
@@ -121,6 +118,7 @@ if 'logged_in' not in st.session_state:
     st.session_state.usuario = None
     st.session_state.perfil = None
     st.session_state.nome_real = None
+    st.session_state.permissoes_user = None
     st.session_state.segmento_ativo = "📦 Equipamentos & Ativos"
     st.session_state.modulo_ativo = None
     st.session_state.pdf_termo_pronto = None
@@ -134,15 +132,17 @@ def fazer_login(usuario, senha):
     s_clean = str(senha).strip()
     match = df_usuarios[(df_usuarios['usuario'] == u_clean) & (df_usuarios['senha'] == s_clean)]
     if not match.empty:
-        perfil_bruto = str(match.iloc[0]['perfil']).strip()
+        row_u = match.iloc[0]
+        perfil_bruto = str(row_u['perfil']).strip()
         if perfil_bruto.lower() == "bloqueado":
             st.error("⛔ Seu acesso está bloqueado. Contate o Supervisor do Almoxarifado.")
             return
         perfil_norm = normalizar_perfil(perfil_bruto)
         st.session_state.logged_in = True
-        st.session_state.usuario = match.iloc[0]['usuario']
-        st.session_state.nome_real = match.iloc[0]['nome']
+        st.session_state.usuario = row_u['usuario']
+        st.session_state.nome_real = row_u['nome']
         st.session_state.perfil = perfil_norm
+        st.session_state.permissoes_user = parse_permissoes_usuario(perfil_norm, row_u.get('permissoes', ''))
         modo_txt = "Smartphone" if st.session_state.modo_mobile else "Desktop"
         registrar_log_auditoria("LOGIN", u_clean, f"Acesso realizado ({modo_txt}) com perfil '{perfil_norm}'.")
         st.rerun()
@@ -155,12 +155,13 @@ def fazer_logout():
     st.session_state.usuario = None
     st.session_state.perfil = None
     st.session_state.nome_real = None
+    st.session_state.permissoes_user = None
     st.session_state.modulo_ativo = None
     st.session_state.pdf_termo_pronto = None
     st.session_state.msg_sucesso = None
     st.rerun()
 
-# Tela de Login (adaptada para mobile e desktop)
+# Tela de Login
 if not st.session_state.logged_in:
     st.markdown("<h1 style='text-align: center;'>🔐 Acesso Restrito</h1>", unsafe_allow_html=True)
     st.markdown("<p style='text-align: center;'>Sistema Integrado de Ativos e Ferramental (PROCISA)</p>", unsafe_allow_html=True)
@@ -182,8 +183,13 @@ if not st.session_state.logged_in:
             exibir_marca_desenvolvedor()
     st.stop()
 
+# Recarrega permissões da sessão se necessário
 perfil_user = normalizar_perfil(st.session_state.perfil)
 st.session_state.perfil = perfil_user
+if not isinstance(st.session_state.get('permissoes_user'), dict):
+    u_row = df_usuarios[df_usuarios['usuario'] == st.session_state.usuario] if not df_usuarios.empty else pd.DataFrame()
+    raw_p = u_row.iloc[0].get('permissoes', '') if not u_row.empty else ''
+    st.session_state.permissoes_user = parse_permissoes_usuario(perfil_user, raw_p)
 
 badge_perfil = {
     "Supervisor": "👑 Nível 1 | Supervisor (Admin)",
@@ -191,71 +197,47 @@ badge_perfil = {
     "Operação Procisa": "👷 Nível 3 | Operação Procisa (Solicitante)"
 }.get(perfil_user, perfil_user)
 
-def obter_opcoes_menu(segmento_atual, perfil):
+def obter_opcoes_menu(segmento_atual):
+    pode_solicitar = obter_permissao("criar_solicitacao")
+    pode_aprovar = obter_permissao("aprovar_solicitacao")
+    pode_executar = obter_permissao("executar_mov")
+    pode_loc = obter_permissao("alterar_localizacao")
+    pode_usuarios = obter_permissao("gestao_usuarios")
+    nivel_aud = obter_permissao("auditoria")
+
+    menu = ["📈 Dashboard Gráficos"]
     if segmento_atual.startswith("📦"):
-        if perfil == "Supervisor":
-            return [
-                "📈 Dashboard Gráficos",
-                "📋 Painel (Controle de Equipamentos)",
-                "📝 Solicitação de Movimentação",
-                "✅ Central de Validações / Aprovações",
-                "📄 Gestão de Termos e Divergências",
-                "🔬 Diagnóstico (Laboratório)",
-                "📷 Modo Operador (QR Code / Endereço)",
-                "🚨 Roubo, Sem Giro e Descarte",
-                "👥 Gestão de Usuários (Admin)",
-                "🛡️ Auditoria Geral (Total)"
-            ]
-        elif perfil == "Armazenista":
-            return [
-                "📈 Dashboard Gráficos",
-                "📋 Painel (Controle de Equipamentos)",
-                "📝 Solicitação de Movimentação",
-                "✅ Central de Validações (Execução)",
-                "📄 Gestão de Termos e Divergências",
-                "🔬 Diagnóstico (Laboratório)",
-                "📷 Modo Operador (QR Code / Endereço)",
-                "🚨 Roubo, Sem Giro e Descarte",
-                "🛡️ Auditoria (Consulta)"
-            ]
-        else:  # Operação Procisa
-            return [
-                "📈 Dashboard Gráficos",
-                "📋 Painel (Consulta de Equipamentos)",
-                "📝 Solicitar Movimentação",
-                "🚨 Comunicar Roubo / Furto",
-                "🛡️ Minhas Movimentações"
-            ]
+        menu.append("📋 Painel (Controle de Equipamentos)")
+        if pode_solicitar:
+            menu.append("📝 Solicitação de Movimentação")
+        if pode_aprovar or pode_executar:
+            lbl_val = "✅ Central de Validações / Aprovações" if pode_aprovar else "✅ Central de Validações (Execução)"
+            menu.append(lbl_val)
+        if pode_executar or pode_aprovar:
+            menu.append("📄 Gestão de Termos e Divergências")
+            menu.append("🔬 Diagnóstico (Laboratório)")
+        if pode_loc:
+            menu.append("📷 Modo Operador (QR Code / Endereço)")
+        menu.append("🚨 Roubo, Sem Giro e Descarte" if (pode_executar or pode_aprovar) else "🚨 Comunicar Roubo / Furto")
     else:
-        if perfil == "Supervisor":
-            return [
-                "📈 Dashboard Gráficos",
-                "📋 Painel (Controle Operacional)",
-                "📷 Modo Operador (QR Code / Endereço)",
-                "🔍 Inspeção, Triagem e Movimentação",
-                "👷 Controle de Cautela (Entrega/Devolução)",
-                "🔧 Manutenção, Obsolescência e Baixa",
-                "⚖️ Divergência D365 x Saldo Operacional",
-                "👥 Gestão de Usuários (Admin)",
-                "🛡️ Auditoria Geral (Total)"
-            ]
-        elif perfil == "Armazenista":
-            return [
-                "📈 Dashboard Gráficos",
-                "📋 Painel (Controle Operacional)",
-                "📷 Modo Operador (QR Code / Endereço)",
-                "🔍 Inspeção, Triagem e Movimentação",
-                "👷 Controle de Cautela (Entrega/Devolução)",
-                "🔧 Manutenção e Segregação",
-                "⚖️ Divergência D365 x Saldo Operacional",
-                "🛡️ Auditoria (Consulta)"
-            ]
-        else:  # Operação Procisa
-            return [
-                "📈 Dashboard Gráficos",
-                "📋 Painel (Consulta Ferramental)",
-                "🛡️ Minhas Movimentações"
-            ]
+        menu.append("📋 Painel (Controle Operacional)" if (pode_executar or pode_aprovar) else "📋 Painel (Consulta Ferramental)")
+        if pode_loc:
+            menu.append("📷 Modo Operador (QR Code / Endereço)")
+        if pode_executar or pode_aprovar:
+            menu.append("🔍 Inspeção, Triagem e Movimentação")
+            menu.append("👷 Controle de Cautela (Entrega/Devolução)")
+            menu.append("🔧 Manutenção, Obsolescência e Baixa" if obter_permissao("aprovar_descarte_baixa") else "🔧 Manutenção e Segregação")
+            menu.append("⚖️ Divergência D365 x Saldo Operacional")
+
+    if pode_usuarios:
+        menu.append("👥 Gestão de Usuários (Admin)")
+    if nivel_aud == "total":
+        menu.append("🛡️ Auditoria Geral (Total)")
+    elif nivel_aud == "consulta":
+        menu.append("🛡️ Auditoria (Consulta)")
+    else:
+        menu.append("🛡️ Minhas Movimentações")
+    return menu
 
 # ==========================================
 # NAVEGAÇÃO: MODO SMARTPHONE SIMPLIFICADO VS MODO DESKTOP
@@ -289,17 +271,12 @@ if is_mobile:
         label_visibility="collapsed"
     )
 
-    opcoes_menu = obter_opcoes_menu(segmento, perfil_user)
+    opcoes_menu = obter_opcoes_menu(segmento)
     if 'modulo_ativo' not in st.session_state or st.session_state.modulo_ativo not in opcoes_menu:
         st.session_state.modulo_ativo = opcoes_menu[0]
 
     idx_mod = opcoes_menu.index(st.session_state.modulo_ativo)
-    modulo_escolhido = st.selectbox(
-        "Módulo:",
-        opcoes_menu,
-        index=idx_mod,
-        label_visibility="collapsed"
-    )
+    modulo_escolhido = st.selectbox("Módulo:", opcoes_menu, index=idx_mod, label_visibility="collapsed")
     if modulo_escolhido != st.session_state.modulo_ativo:
         st.session_state.modulo_ativo = modulo_escolhido
         st.rerun()
@@ -330,7 +307,7 @@ else:
     st.sidebar.markdown("---")
 
     st.sidebar.subheader("Módulos: Equipamentos" if segmento.startswith("📦") else "Módulos: Ferramental Usado")
-    opcoes_menu = obter_opcoes_menu(segmento, perfil_user)
+    opcoes_menu = obter_opcoes_menu(segmento)
 
     if 'modulo_ativo' not in st.session_state or st.session_state.modulo_ativo not in opcoes_menu:
         if opcoes_menu:
@@ -351,7 +328,7 @@ else:
     )
 
 # ==========================================
-# ROTEAMENTO DOS MÓDULOS (MESMAS FUNÇÕES NOS DOIS MODOS)
+# ROTEAMENTO DOS MÓDULOS
 # ==========================================
 selecao = st.session_state.modulo_ativo
 
