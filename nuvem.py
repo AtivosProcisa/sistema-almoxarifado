@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import unicodedata
@@ -271,12 +272,29 @@ def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=100):
         return False
     try:
         df_envio = df_novo.copy()
+        df_envio = df_envio.loc[:, ~df_envio.columns.duplicated()]
+
         for col in colunas_tabela:
             if col not in df_envio.columns:
                 df_envio[col] = "Válido" if col == "status_cadastro" else ""
-        df_envio = df_envio[colunas_tabela].fillna("").astype(str)
 
-        # Remove espaços extras e deduplica pela chave primária antes do upsert
+        df_envio = df_envio[colunas_tabela].copy()
+
+        def _limpar_valor_json(v):
+            if v is None:
+                return ""
+            if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                return ""
+            if pd.isna(v):
+                return ""
+            txt = str(v).strip()
+            if txt.lower() in {"nan", "none", "null", "nat", "inf", "-inf"}:
+                return ""
+            return txt
+
+        for col in colunas_tabela:
+            df_envio[col] = df_envio[col].map(_limpar_valor_json)
+
         chave_pk = None
         for cand in ('patrimonio', 'matricula', 'id_controle', 'codigo_d365'):
             if cand in df_envio.columns:
@@ -284,7 +302,6 @@ def salvar_dados_massa(nome_tabela, df_novo, colunas_tabela, tamanho_lote=100):
                 break
 
         if chave_pk:
-            df_envio[chave_pk] = df_envio[chave_pk].str.strip()
             df_envio = df_envio[df_envio[chave_pk] != ""]
             df_envio = df_envio.drop_duplicates(subset=[chave_pk], keep='last')
 
